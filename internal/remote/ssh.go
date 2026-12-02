@@ -150,7 +150,11 @@ func Forward(info *Info, args []string, opts ForwardOptions) (int, error) {
 
 	// A custom stdin means we're streaming bytes (manifest JSON, a tar,
 	// etc.) — TTY mode would mangle that, so skip -tt unconditionally.
-	if opts.Stdin == nil && wantTTY(opts.ForceTTY) {
+	// A captured stdout (a buffer the caller parses) skips it too, unless
+	// ForceTTY asks: ssh -tt puts the local terminal in raw mode, and
+	// parallel ones (the post-apply reconcile poll) restore each other's
+	// raw state, so the terminal stays raw after vd ends.
+	if opts.Stdin == nil && wantTTY(captureTTY(opts)) {
 		// -tt forces allocation even when the local stdin isn't a TTY
 		// — needed for `logs -f` over a non-interactive caller, and
 		// harmless when we do have a TTY.
@@ -287,6 +291,22 @@ func isShellSafe(s string) bool {
 	}
 
 	return true
+}
+
+// captureTTY is the TTY policy of opts: ForceTTY when set, else no TTY
+// when stdout goes to a writer of the caller, else nil (detect).
+func captureTTY(opts ForwardOptions) *bool {
+	if opts.ForceTTY != nil {
+		return opts.ForceTTY
+	}
+
+	if opts.Stdout != nil {
+		off := false
+
+		return &off
+	}
+
+	return nil
 }
 
 // wantTTY picks a TTY policy. Explicit override wins; otherwise we

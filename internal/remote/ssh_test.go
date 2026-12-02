@@ -391,3 +391,23 @@ func TestBuildRemoteCommandDoesNotMutateCallerEnv(t *testing.T) {
 		t.Fatalf("caller env was mutated: %v", env)
 	}
 }
+
+func TestCaptureTTYSkipsCapturedStdout(t *testing.T) {
+	var buf strings.Builder
+
+	got := captureTTY(ForwardOptions{Stdout: &buf})
+
+	if got == nil || *got {
+		t.Fatalf("captured stdout must not get a TTY, got %v", got)
+	}
+
+	force := true
+
+	if got := captureTTY(ForwardOptions{Stdout: &buf, ForceTTY: &force}); got == nil || !*got {
+		t.Fatalf("ForceTTY must win over a captured stdout, got %v", got)
+	}
+
+	if got := captureTTY(ForwardOptions{}); got != nil {
+		t.Fatalf("no stdout and no ForceTTY must detect, got %v", *got)
+	}
+}
