@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
@@ -404,10 +405,15 @@ func streamFile(path string, opts QueryOpts, extractor metricExtractor, emit fun
 	sc.Buffer(make([]byte, 0, 4096), 256*1024)
 
 	wantSource := string(opts.Source)
+	filter := newLineFilter(opts)
 
 	for sc.Scan() {
 		line := sc.Bytes()
 		if len(line) == 0 {
+			continue
+		}
+
+		if filter.skip(line) {
 			continue
 		}
 
@@ -464,6 +470,73 @@ func streamFile(path string, opts QueryOpts, extractor metricExtractor, emit fun
 	// sc.Err() — bufio.ErrTooLong handled by the Buffer call above.
 	// Anything else is propagated so the caller logs.
 	return sc.Err()
+}
+
+// lineFilter drops, with no JSON decode, the lines that cannot match:
+// a ts out of the window, or a wanted source, scope, name or pod that
+// is not in the line. A query reads every line of each day file, and the
+// decode of each one is most of its cost: a 5 minute query of one pod
+// decoded the whole file of the day, all pods.
+//
+// The writer writes json.Marshal of the samples: compact JSON, ts
+// first. The checks look for those bytes. A line they cannot read so
+// (keys in another order, a ts that does not parse) is kept, and the
+// full decode decides, so the filter never drops a line that matches.
+type lineFilter struct {
+	start, end time.Time
+	needles    [][]byte
+}
+
+var tsPrefix = []byte(`{"ts":"`)
+
+func newLineFilter(opts QueryOpts) lineFilter {
+	f := lineFilter{start: opts.Start, end: opts.End}
+
+	f.want("source", string(opts.Source))
+
+	if opts.Source == SourcePod {
+		f.want("scope", opts.Scope)
+		f.want("name", opts.Name)
+		f.want("container", opts.Pod)
+	}
+
+	return f
+}
+
+// want adds the bytes "key":"value" as json.Marshal writes them.
+func (f *lineFilter) want(key, value string) {
+	if value == "" {
+		return
+	}
+
+	encoded, err := json.Marshal(value)
+
+	if err != nil {
+		return
+	}
+
+	f.needles = append(f.needles, append([]byte(`"`+key+`":`), encoded...))
+}
+
+// skip is true only when the line surely does not match.
+func (f lineFilter) skip(line []byte) bool {
+	if rest, ok := bytes.CutPrefix(line, tsPrefix); ok {
+		if end := bytes.IndexByte(rest, '"'); end > 0 {
+			ts, err := time.Parse(time.RFC3339, string(rest[:end]))
+
+			if err == nil && (ts.Before(f.start) || !ts.Before(f.end)) {
+				return true
+			}
+		}
+	}
+
+	for _, needle := range f.needles {
+		if !bytes.Contains(line, needle) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // matchString — true when raw[key] decoded as a string equals want.
