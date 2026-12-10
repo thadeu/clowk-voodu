@@ -789,52 +789,53 @@ func (a *API) applyPost(w http.ResponseWriter, r *http.Request) {
 }
 
 // checkIngressHostCollisions rejects any apply that would leave two
-// ingresses sharing the same Host. Caddy treats host as the
-// automation-policy key, so duplicates produce "cannot apply more than
-// one automation policy to host" at /load time. Enforcing uniqueness
-// here trades a fuzzy reconcile error for a crisp validation error.
+// ingresses fighting over the same requests. Several ingresses can share
+// one host when each owns different paths (the versioned-API and the app
+// fan-out shapes): an ingress with no location owns "/" (the rest of the
+// host), and the router serves the longest path first. Two ingresses
+// collide when they share a host and a path, when one of them is a TCP
+// route (SNI picks one upstream per host), or when their tls blocks
+// differ (Caddy keeps one automation policy per host).
 //
 // The check covers both intra-request duplicates (two ingresses in the
 // same body) and cross-request ones (the body's hosts against what's
 // already in etcd, minus any ingress being re-applied under the same
 // (scope, name) — that's an update, not a collision).
 func (a *API) checkIngressHostCollisions(ctx context.Context, manifests []*Manifest) error {
-	incoming := map[string]string{}
+	var incoming []ingressClaim
+
+	replacing := map[string]struct{}{}
 
 	for _, m := range manifests {
 		if m.Kind != KindIngress {
 			continue
 		}
 
-		host, err := ingressHost(m)
+		claim, err := claimOf(m)
+
 		if err != nil {
 			return err
 		}
 
-		if host == "" {
+		replacing[claim.ref] = struct{}{}
+
+		if claim.host == "" {
 			continue
 		}
 
-		ref := fmt.Sprintf("%s/%s", m.Scope, m.Name)
-
-		if prev, dup := incoming[host]; dup {
-			return fmt.Errorf("ingress host %q claimed by both %s and %s in this apply", host, prev, ref)
+		for _, prev := range incoming {
+			if err := prev.collides(claim, "claimed by both %s and %s in this apply"); err != nil {
+				return err
+			}
 		}
 
-		incoming[host] = ref
+		incoming = append(incoming, claim)
 	}
 
 	existing, err := a.Store.List(ctx, KindIngress)
+
 	if err != nil {
 		return err
-	}
-
-	replacing := map[string]struct{}{}
-
-	for _, m := range manifests {
-		if m.Kind == KindIngress {
-			replacing[m.Scope+"/"+m.Name] = struct{}{}
-		}
 	}
 
 	for _, e := range existing {
@@ -842,20 +843,20 @@ func (a *API) checkIngressHostCollisions(ctx context.Context, manifests []*Manif
 			continue
 		}
 
-		host, err := ingressHost(e)
+		owner, err := claimOf(e)
+
 		if err != nil {
 			return err
 		}
 
-		if host == "" {
+		if owner.host == "" {
 			continue
 		}
 
-		if claimant, dup := incoming[host]; dup {
-			return fmt.Errorf(
-				"ingress host %q already owned by %s/%s — delete it or rename %s",
-				host, e.Scope, e.Name, claimant,
-			)
+		for _, claim := range incoming {
+			if err := owner.collides(claim, "already owned by %s — delete it or rename %s"); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -879,6 +880,91 @@ func ingressHost(m *Manifest) (string, error) {
 	}
 
 	return spec.Host, nil
+}
+
+// ingressClaim is what one ingress asks of its host: the paths it
+// serves, whether it is a TCP route, and its tls block.
+type ingressClaim struct {
+	ref   string
+	host  string
+	paths []string
+	tcp   bool
+	tls   string
+}
+
+// collides returns an error when a and b can not share their host.
+// format takes a's ref, then b's ref.
+func (a ingressClaim) collides(b ingressClaim, format string) error {
+	if a.host != b.host {
+		return nil
+	}
+
+	prefix := fmt.Sprintf("ingress host %q ", a.host) + fmt.Sprintf(format, a.ref, b.ref)
+
+	if a.tcp || b.tcp {
+		return fmt.Errorf("%s (a tcp route can not share its host)", prefix)
+	}
+
+	if a.tls != b.tls {
+		return fmt.Errorf("%s (to share the host, both need the same tls block)", prefix)
+	}
+
+	for _, p := range a.paths {
+		for _, q := range b.paths {
+			if p == q {
+				return fmt.Errorf("%s (both serve path %q: give each one its own location)", prefix, p)
+			}
+		}
+	}
+
+	return nil
+}
+
+// claimOf reads the host, the locations, the tcp block and the tls block
+// out of the ingress spec JSON. No location, or a location "/" or "", is
+// the catch-all path "/". A trailing slash does not make a new path.
+func claimOf(m *Manifest) (ingressClaim, error) {
+	claim := ingressClaim{ref: m.Scope + "/" + m.Name}
+
+	if len(m.Spec) == 0 {
+		return claim, nil
+	}
+
+	var spec struct {
+		Host      string `json:"host"`
+		Locations []struct {
+			Path string `json:"path"`
+		} `json:"locations"`
+		TCP json.RawMessage `json:"tcp"`
+		TLS json.RawMessage `json:"tls"`
+	}
+
+	if err := json.Unmarshal(m.Spec, &spec); err != nil {
+		return claim, fmt.Errorf("ingress/%s: decode spec: %w", m.Name, err)
+	}
+
+	claim.host = spec.Host
+	claim.tcp = len(spec.TCP) > 0 && string(spec.TCP) != "null"
+
+	if string(spec.TLS) != "null" {
+		claim.tls = string(spec.TLS)
+	}
+
+	for _, loc := range spec.Locations {
+		path := strings.TrimRight(loc.Path, "/")
+
+		if path == "" {
+			path = "/"
+		}
+
+		claim.paths = append(claim.paths, path)
+	}
+
+	if len(claim.paths) == 0 {
+		claim.paths = []string{"/"}
+	}
+
+	return claim, nil
 }
 
 // pruneTarget names one resource that would be (or has been) pruned.

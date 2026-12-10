@@ -1081,6 +1081,49 @@ func TestParseHCLIngressNoTLSBlockMeansNoTLS(t *testing.T) {
 // TestParseHCLAppInheritsTLSDefaults — same defaults apply to the
 // `app` sugar block. Parity with standalone `ingress` is the whole
 // point of the sugar.
+func TestParseHCLAppPortAndLocation(t *testing.T) {
+	src := `
+app "ws" "turbo" {
+  image = "turbo:1"
+  host  = "52.67.32.220"
+  port  = 8090
+
+  location { path = "/v3/newCall" }
+
+  autoscale {
+    min        = 1
+    max        = 4
+    cpu_target = 60
+  }
+}
+`
+	tmp := writeTemp(t, "app.hcl", src)
+
+	mans, err := ParseFile(tmp, nil)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var spec IngressSpec
+
+	if err := json.Unmarshal(mans[1].Spec, &spec); err != nil {
+		t.Fatal(err)
+	}
+
+	if spec.Port != 8090 || spec.Host != "52.67.32.220" {
+		t.Errorf("want host and port 8090 on the ingress, got %+v", spec)
+	}
+
+	if len(spec.Locations) != 1 || spec.Locations[0].Path != "/v3/newCall" {
+		t.Errorf("want the location on the ingress, got %+v", spec.Locations)
+	}
+
+	if !strings.Contains(string(mans[0].Spec), `"cpu_target":60`) {
+		t.Errorf("want the autoscale block on the deployment, got %s", mans[0].Spec)
+	}
+}
+
 func TestParseHCLAppInheritsTLSDefaults(t *testing.T) {
 	src := `
 app "scope" "web" {

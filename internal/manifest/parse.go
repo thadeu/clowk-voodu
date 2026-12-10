@@ -1086,8 +1086,9 @@ var errImageBuildExclusive = fmt.Errorf("`image` and `build {}` are mutually exc
 //     env, ports, lang block, …). The deployment side of the app is
 //     a regular deployment.
 //
-//   - On the ingress side, only `host`, `tls`, `location`, and `lb`
-//     are exposed. We omit `service` and `port` deliberately:
+//   - On the ingress side, only `host`, `tls`, `location`, `lb` and an
+//     optional `port` are exposed. We omit `service` deliberately, and
+//     `port` is usually not needed:
 //
 //     • `service` would always equal the app's own name (same
 //       identity), so making the user repeat it is busywork. The
@@ -1100,7 +1101,9 @@ var errImageBuildExclusive = fmt.Errorf("`image` and `build {}` are mutually exc
 //       ingress handler derives the upstream port from the
 //       deployment's first container port when ingress.Port == 0.
 //       One source of truth — the user types `ports = ["3000"]`
-//       once and both sides agree.
+//       once and both sides agree. An app that must not publish a
+//       port on the host (a bare "3000" is `docker -p 3000`, a random
+//       host port) sets `port = 3000` instead: the ingress side only.
 //
 // If you genuinely need two ingresses on the same deployment, or a
 // custom service-name pointer, drop the `app` shorthand and write
@@ -1154,6 +1157,11 @@ type hclApp struct {
 	TLS       *hclIngressTLS       `hcl:"tls,block"`
 	Locations []hclIngressLocation `hcl:"location,block"`
 	LB        *hclIngressLB        `hcl:"lb,block"`
+
+	// Port is the container port the ingress proxies to. Zero falls
+	// back to ports[0], then 80 (see the ingress handler), so an app
+	// that listens on 8080 with no published port sets port = 8080.
+	Port int `hcl:"port,optional"`
 }
 
 // deploymentSpec extracts the deployment half of the app block. The
@@ -1247,7 +1255,7 @@ func (b hclApp) deploymentSpec() (DeploymentSpec, error) {
 // deployment we just emitted alongside. Port stays zero so the
 // deployment's ports[0] is auto-picked at reconcile.
 func (b hclApp) ingressSpec() IngressSpec {
-	out := IngressSpec{Host: b.Host}
+	out := IngressSpec{Host: b.Host, Port: b.Port}
 
 	out.TLS = tlsBlockToSpec(b.TLS)
 
