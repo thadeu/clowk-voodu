@@ -14,10 +14,10 @@ Telas: https://claude.ai/artifact/8cs12Ff56QvX7G68jzD9QY
 | [M3](m3-collect-store-api.md) `[x]` | Coleta, país, NDJSON e dump | clowk-voodu | M1 |
 | [M4](m4-analytics-screen.md) `[x]` | Poller, banco e tela Traffic Analytics | voodu-webui | M2, M3 |
 | [M5](m5-configurations.md) `[x]` | Traffic Configurations | os três do Voodu | M4 |
-| [M6](m6-waf-engine.md) `[ ]` | Motor do WAF: allow, block, record | os três do Voodu | M5 |
-| [M7](m7-waf-screen.md) `[ ]` | Telas do WAF | voodu-webui | M6 |
-| [M8](m8-rate-limit.md) `[ ]` | Slow down e "Only through Cloudflare" | os três do Voodu | M7 |
-| [M9](m9-alerts.md) `[ ]` | Alertas de tráfego | voodu-webui | M4 (o do WAF pede M7) |
+| [M6](m6-waf-engine.md) `[x]` | Motor do WAF: allow, block, record | os três do Voodu | M5 |
+| [M7](m7-waf-screen.md) `[x]` | Telas do WAF | voodu-webui | M6 |
+| [M8](m8-rate-limit.md) `[x]` | Slow down e "Only through Cloudflare" | os três do Voodu | M7 |
+| [M9](m9-alerts.md) `[x]` | Alertas de tráfego | voodu-webui | M4 (o do WAF pede M7) |
 
 M1 e M2 podem andar juntos. **M2 precisa estar no ar antes de a coleta de IP ligar em produção.**
 M4 já entrega valor sozinho. O WAF começa só depois de a coleta rodar alguns dias, porque é ela que mostra o que bloquear.
