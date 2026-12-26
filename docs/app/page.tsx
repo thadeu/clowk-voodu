@@ -5,6 +5,7 @@ import HCLBlock from '@/components/HCLBlock';
 import HowItWorks from '@/components/HowItWorks';
 import CLICheats from '@/components/CLICheats';
 import Lifecycle from '@/components/Lifecycle';
+import Traffic from '@/components/Traffic';
 import Stack from '@/components/Stack';
 import FAQ from '@/components/FAQ';
 import EndCTA from '@/components/EndCTA';
@@ -22,6 +23,7 @@ export default function Home() {
         <HowItWorks />
         <CLICheats />
         <Lifecycle />
+        <Traffic />
         <Stack />
         <FAQ />
         <EndCTA />

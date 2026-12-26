@@ -154,6 +154,14 @@ export const contents: SidebarSection[] = [
     ],
   },
   {
+    title: 'Console',
+    icon: Globe,
+    list: [
+      { title: 'Traffic Analytics', href: '/docs/console/traffic', icon: Activity },
+      { title: 'Traffic WAF', href: '/docs/console/waf', icon: ShieldCheck },
+    ],
+  },
+  {
     title: 'CLI',
     icon: Terminal,
     list: [
@@ -163,6 +171,7 @@ export const contents: SidebarSection[] = [
       { title: 'config', href: '/docs/cli/config', icon: Settings2 },
       { title: 'remote', href: '/docs/cli/remote', icon: Globe },
       { title: 'wire', href: '/docs/cli/wire', icon: Network },
+      { title: 'traffic & waf', href: '/docs/cli/traffic', icon: ShieldCheck },
       { title: 'plugins', href: '/docs/cli/plugins', icon: Plug },
     ],
   },

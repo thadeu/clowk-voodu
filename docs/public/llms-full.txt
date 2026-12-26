@@ -4,7 +4,7 @@
 > for LLM ingestion. Source: https://voodu.clowk.in/docs
 > Curated index: https://voodu.clowk.in/llms.txt
 
-Last built: 2026-12-26T17:58:28.794Z
+Last built: 2026-12-26T19:43:39.702Z
 
 ---
 # Introduction
@@ -6676,6 +6676,179 @@ user appreader on >read-secret ~app:* +@read
 
 ---
 
+# Traffic Analytics
+
+URL: https://voodu.clowk.in/docs/console/traffic/
+> Who visits the hosts on your servers, read from the ingress and kept on your machines.
+
+Traffic Analytics shows the requests that go through the ingress of every server in your org, on one page. It needs no script on your site and no account anywhere else: Caddy already sees each request.
+
+<TrafficShot screen="analytics" />
+
+## What it shows
+
+- Requests, unique visitors, data out, and the 4xx and 5xx rates, each against the period before.
+- Requests by response: 2xx, 3xx, 4xx and 5xx.
+- Countries, on a map and in a list.
+- Hosts, paths, client IPs, browsers, operating systems and devices.
+
+Filter by host, country or response at the top, or click a row of any list. The other blocks follow.
+
+The Free plan shows the last 24 hours. [Enterprise](/license/enterprise) adds 7 and 30 days. The 30-day view reads hourly totals, which know the host, the country and the response only.
+
+## Turn it on
+
+Collection is **off** until somebody turns it on.
+
+| Part | Version |
+|---|---|
+| Voodu on the server | 0.19 or later |
+| [Caddy plugin](/docs/plugins/caddy) | 1.1.0 or later |
+| Console | 0.3.0 or later |
+
+1. Update Voodu and the Caddy plugin on each server. The ingress stops for a few seconds while the plugin replaces its container.
+
+```bash
+voodu self-update
+voodu plugins:install thadeu/voodu-caddy
+```
+
+2. Create a token with the `traffic` scope, and save it in the settings of the server in the console.
+
+```bash
+voodu pat create --name console --scope read,actions,traffic
+```
+
+3. In the console, open **Traffic → Configurations**, turn on **Collect traffic** for one server or for all of them, and save. The first requests show in about a minute.
+
+A token created before Voodu 0.19 does not have the new scope, even one created with `--scope=all`. Create another one.
+
+Servers can be updated one at a time. An old one shows as too old for Traffic, and the rest of the console keeps working with it.
+
+## Behind Cloudflare or another proxy
+
+Without help, every visitor would have the address of the proxy. Turn on **Trust Cloudflare** in Configurations, or list your own proxies in **Other trusted proxies**. The address in the header is believed only when the connection comes from one of them.
+
+No Cloudflare token is needed.
+
+## What is stored, and for how long
+
+Everything stays on the server and in the database of your console. These are the defaults, and Configurations can change them.
+
+| Data | Kept for |
+|---|---|
+| Each request: host, path, method, status, size, duration, country, browser, system, device | 7 days |
+| Client IP | 24 hours. It can also be shortened, or not stored |
+| Hourly totals | 30 days |
+| Query string, cookies, body, full User-Agent | Never |
+
+Ids in a path are grouped: `/users/42` is stored as `/users/:id`. A visitor is a hash whose secret changes every day.
+
+Only an **admin** or an **owner** sees client IPs. A member sees everything else.
+
+Configurations can also leave out static files, health checks and addresses of yours, and delete one address or everything that was collected.
+
+Countries come from [IP Geolocation by DB-IP](https://db-ip.com).
+
+## Alerts
+
+Three alerts can be turned on in Configurations. They go to the destinations you have in Alerts, and never carry an IP.
+
+| Alert | When |
+|---|---|
+| 5xx above 5% | For 5 minutes |
+| Traffic 5 times above normal | Against the usual level of that server |
+| WAF blocked more than 500 | In 10 minutes |
+
+## See also
+
+- [Traffic WAF](/docs/console/waf): decide which requests reach your app.
+- [voodu traffic](/docs/cli/traffic): the same switches on the host.
+- [Observability API](/docs/architecture/api-pat-v1#traffic): read the requests from your own tools.
+
+---
+
+# Traffic WAF
+
+URL: https://voodu.clowk.in/docs/console/waf/
+> Rules that allow, block, slow down or record a request before it reaches your app.
+
+The WAF runs inside Caddy, on your servers. The rules are written once in the console and sent to every server of the org. It works even where **Collect traffic** is off, but without the collection there are no numbers to show and nothing to test a rule on.
+
+<TrafficShot screen="waf" />
+
+It has the [same requirements as Traffic Analytics](/docs/console/traffic#turn-it-on). Everybody in the org can read the rules. An **admin** or an **owner** changes them.
+
+## The mode
+
+| Mode | What happens |
+|---|---|
+| Off | No rule runs. |
+| Record only | Rules write down what they would do. No request is refused or slowed down. |
+| Block | Rules do what they say. The ones on trial still only record. |
+
+Start with **Record only**, look at the matches for a day, then change to **Block**.
+
+## Rules
+
+A rule has conditions, and one action when all of them match.
+
+| Condition | Compares |
+|---|---|
+| Client IP | One address or a range, such as `198.51.100.0/24` |
+| Country | Is, is not |
+| Path | Is, is not, starts with, contains |
+| Method | Is, is not |
+| Browser | A word in the User-Agent |
+
+| Action | Result |
+|---|---|
+| Allow | The request goes to your app, and no later rule is checked. |
+| Block | `403`. |
+| Slow down | `429` to an IP that goes over the limit, such as 60 requests per minute. |
+| Record | Nothing changes for the visitor. The match shows in the console. |
+
+Your rules are checked from top to bottom, before the ready-made ones. The first one that allows or blocks decides. A rule can be for all hosts or only some, and can expire on a date.
+
+### Test before it blocks
+
+While you write a rule, the console counts what it would have matched in the last 24 hours, and warns when that includes your own address.
+
+A rule that could refuse real visitors starts **on trial**: it only records. Press **Start blocking** when the matches are the ones you wanted.
+
+## Ready-made protections
+
+| Protection | What it does |
+|---|---|
+| Scanner paths | Blocks requests for `/.env`, `/.git`, `/wp-login.php` and other files that only scanners look for. |
+| Attack tools | Blocks sqlmap, Nikto, Nuclei and other tools that say who they are. |
+| Too many requests | Slows down an IP with more than 300 requests per minute. |
+| Sign-in guard | Slows down an IP with more than 10 sign-in attempts per minute. You say which paths sign in. |
+| Only through Cloudflare | Blocks who found the address of your server and goes around Cloudflare. |
+
+**Only through Cloudflare** cannot start to block until the console has seen requests of that host come through Cloudflare. On a host that is not behind it, the rule would refuse everybody.
+
+## If a rule closed your site
+
+Run this on the server:
+
+```bash
+voodu waf off
+```
+
+It stops every rule at once, also when the console itself is what you cannot reach. It stays off until `voodu waf on`, or **Turn on** in the console.
+
+## What it is not
+
+It matches what is listed above. It does not read the body of a request, and it does not absorb a volumetric DDoS: that traffic has already reached your server. For that, keep a network such as Cloudflare in front. The two work well together.
+
+## See also
+
+- [Traffic Analytics](/docs/console/traffic): the requests behind the numbers.
+- [voodu waf](/docs/cli/traffic#voodu-waf): the commands on the host.
+
+---
+
 # voodu apply
 
 URL: https://voodu.clowk.in/docs/cli/apply/
@@ -7375,8 +7548,9 @@ watch -n 2 vd stats myorg
 URL: https://voodu.clowk.in/docs/cli/traffic/
 > Collect the requests that reach a host, and turn its firewall off and on.
 
-Traffic Analytics and the firewall live in the console. These commands are the
-switches on the host itself, for when the console is not there.
+[Traffic Analytics](/docs/console/traffic) and the [firewall](/docs/console/waf)
+live in the console. These commands are the switches on the host itself, for when
+the console is not there.
 
 ## voodu traffic
 

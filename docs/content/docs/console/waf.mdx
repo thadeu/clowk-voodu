@@ -1,0 +1,78 @@
+---
+title: Traffic WAF
+description: Rules that allow, block, slow down or record a request before it reaches your app.
+---
+
+The WAF runs inside Caddy, on your servers. The rules are written once in the console and sent to every server of the org. It works even where **Collect traffic** is off, but without the collection there are no numbers to show and nothing to test a rule on.
+
+<TrafficShot screen="waf" />
+
+It has the [same requirements as Traffic Analytics](/docs/console/traffic#turn-it-on). Everybody in the org can read the rules. An **admin** or an **owner** changes them.
+
+## The mode
+
+| Mode | What happens |
+|---|---|
+| Off | No rule runs. |
+| Record only | Rules write down what they would do. No request is refused or slowed down. |
+| Block | Rules do what they say. The ones on trial still only record. |
+
+Start with **Record only**, look at the matches for a day, then change to **Block**.
+
+## Rules
+
+A rule has conditions, and one action when all of them match.
+
+| Condition | Compares |
+|---|---|
+| Client IP | One address or a range, such as `198.51.100.0/24` |
+| Country | Is, is not |
+| Path | Is, is not, starts with, contains |
+| Method | Is, is not |
+| Browser | A word in the User-Agent |
+
+| Action | Result |
+|---|---|
+| Allow | The request goes to your app, and no later rule is checked. |
+| Block | `403`. |
+| Slow down | `429` to an IP that goes over the limit, such as 60 requests per minute. |
+| Record | Nothing changes for the visitor. The match shows in the console. |
+
+Your rules are checked from top to bottom, before the ready-made ones. The first one that allows or blocks decides. A rule can be for all hosts or only some, and can expire on a date.
+
+### Test before it blocks
+
+While you write a rule, the console counts what it would have matched in the last 24 hours, and warns when that includes your own address.
+
+A rule that could refuse real visitors starts **on trial**: it only records. Press **Start blocking** when the matches are the ones you wanted.
+
+## Ready-made protections
+
+| Protection | What it does |
+|---|---|
+| Scanner paths | Blocks requests for `/.env`, `/.git`, `/wp-login.php` and other files that only scanners look for. |
+| Attack tools | Blocks sqlmap, Nikto, Nuclei and other tools that say who they are. |
+| Too many requests | Slows down an IP with more than 300 requests per minute. |
+| Sign-in guard | Slows down an IP with more than 10 sign-in attempts per minute. You say which paths sign in. |
+| Only through Cloudflare | Blocks who found the address of your server and goes around Cloudflare. |
+
+**Only through Cloudflare** cannot start to block until the console has seen requests of that host come through Cloudflare. On a host that is not behind it, the rule would refuse everybody.
+
+## If a rule closed your site
+
+Run this on the server:
+
+```bash
+voodu waf off
+```
+
+It stops every rule at once, also when the console itself is what you cannot reach. It stays off until `voodu waf on`, or **Turn on** in the console.
+
+## What it is not
+
+It matches what is listed above. It does not read the body of a request, and it does not absorb a volumetric DDoS: that traffic has already reached your server. For that, keep a network such as Cloudflare in front. The two work well together.
+
+## See also
+
+- [Traffic Analytics](/docs/console/traffic): the requests behind the numbers.
+- [voodu waf](/docs/cli/traffic#voodu-waf): the commands on the host.

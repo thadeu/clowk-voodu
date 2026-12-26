@@ -6,6 +6,7 @@
     "architecture",
     "examples",
     "manifests",
+    "console",
     "cli",
     "plugins",
     "reference"

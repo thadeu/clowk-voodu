@@ -34,6 +34,7 @@ const SECTION_ORDER = [
   'getting-started',
   'manifests',
   'plugins',
+  'console',
   'cli',
   'architecture',
   'examples',

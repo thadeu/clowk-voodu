@@ -1,0 +1,89 @@
+---
+title: Traffic Analytics
+description: Who visits the hosts on your servers, read from the ingress and kept on your machines.
+---
+
+Traffic Analytics shows the requests that go through the ingress of every server in your org, on one page. It needs no script on your site and no account anywhere else: Caddy already sees each request.
+
+<TrafficShot screen="analytics" />
+
+## What it shows
+
+- Requests, unique visitors, data out, and the 4xx and 5xx rates, each against the period before.
+- Requests by response: 2xx, 3xx, 4xx and 5xx.
+- Countries, on a map and in a list.
+- Hosts, paths, client IPs, browsers, operating systems and devices.
+
+Filter by host, country or response at the top, or click a row of any list. The other blocks follow.
+
+The Free plan shows the last 24 hours. [Enterprise](/license/enterprise) adds 7 and 30 days. The 30-day view reads hourly totals, which know the host, the country and the response only.
+
+## Turn it on
+
+Collection is **off** until somebody turns it on.
+
+| Part | Version |
+|---|---|
+| Voodu on the server | 0.19 or later |
+| [Caddy plugin](/docs/plugins/caddy) | 1.1.0 or later |
+| Console | 0.3.0 or later |
+
+1. Update Voodu and the Caddy plugin on each server. The ingress stops for a few seconds while the plugin replaces its container.
+
+```bash
+voodu self-update
+voodu plugins:install thadeu/voodu-caddy
+```
+
+2. Create a token with the `traffic` scope, and save it in the settings of the server in the console.
+
+```bash
+voodu pat create --name console --scope read,actions,traffic
+```
+
+3. In the console, open **Traffic → Configurations**, turn on **Collect traffic** for one server or for all of them, and save. The first requests show in about a minute.
+
+A token created before Voodu 0.19 does not have the new scope, even one created with `--scope=all`. Create another one.
+
+Servers can be updated one at a time. An old one shows as too old for Traffic, and the rest of the console keeps working with it.
+
+## Behind Cloudflare or another proxy
+
+Without help, every visitor would have the address of the proxy. Turn on **Trust Cloudflare** in Configurations, or list your own proxies in **Other trusted proxies**. The address in the header is believed only when the connection comes from one of them.
+
+No Cloudflare token is needed.
+
+## What is stored, and for how long
+
+Everything stays on the server and in the database of your console. These are the defaults, and Configurations can change them.
+
+| Data | Kept for |
+|---|---|
+| Each request: host, path, method, status, size, duration, country, browser, system, device | 7 days |
+| Client IP | 24 hours. It can also be shortened, or not stored |
+| Hourly totals | 30 days |
+| Query string, cookies, body, full User-Agent | Never |
+
+Ids in a path are grouped: `/users/42` is stored as `/users/:id`. A visitor is a hash whose secret changes every day.
+
+Only an **admin** or an **owner** sees client IPs. A member sees everything else.
+
+Configurations can also leave out static files, health checks and addresses of yours, and delete one address or everything that was collected.
+
+Countries come from [IP Geolocation by DB-IP](https://db-ip.com).
+
+## Alerts
+
+Three alerts can be turned on in Configurations. They go to the destinations you have in Alerts, and never carry an IP.
+
+| Alert | When |
+|---|---|
+| 5xx above 5% | For 5 minutes |
+| Traffic 5 times above normal | Against the usual level of that server |
+| WAF blocked more than 500 | In 10 minutes |
+
+## See also
+
+- [Traffic WAF](/docs/console/waf): decide which requests reach your app.
+- [voodu traffic](/docs/cli/traffic): the same switches on the host.
+- [Observability API](/docs/architecture/api-pat-v1#traffic): read the requests from your own tools.
