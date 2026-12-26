@@ -32,6 +32,7 @@ Caddy → traffic.log → controller (NDJSON) → poller Go → digest → Rails
 2. `TrafficWarehouse` (queries) e `TrafficPageData` (um PORO para a página).
 3. Componentes Phlex: KPI com sparkline, barras empilhadas, lista com barra, mapa em SVG, tabela de hosts, chips de filtro. Reusar `Components::UI::*` primeiro.
 4. Filtros na URL, com Turbo Frame e polling de 30s, como em Metrics. Clicar em qualquer linha filtra a página.
+   - Cada bloco (KPIs, responses, mapa e países, hosts e cada lista) carrega sozinho, em um `turbo-frame` lazy com URL própria. A página abre só com o título, os filtros e os espaços reservados.
 5. Permissões: Member vê só os servidores que recebeu; IPs só para Admin e Owner (capacidade nova `read_traffic_ips`).
 6. Parâmetro `ip` filtrado do log da aplicação.
 7. Plano Free limitado a 24h, na consulta e não só no botão.
