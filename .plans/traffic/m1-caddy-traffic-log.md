@@ -15,8 +15,8 @@ O `access.log` também grava a **query string inteira** hoje. Links com `?token=
    - campos: `ts`, `client_ip`, `method`, `host`, `uri`, `status`, `size`, `duration` e `ua`;
    - `ua` entra por `log_append`; os outros headers continuam apagados;
    - `ip_mode`: `full`, `short` (filtro `ip_mask` /24 e /48) ou `off`;
-   - gira de hora em hora com `roll_minutes: [0]`, para girar mesmo sem tráfego, sem gzip;
-   - `roll_keep` igual às horas de retenção do IP.
+   - gira a cada 15 minutos (`roll_minutes`), para girar mesmo sem tráfego, sem gzip;
+   - guarda 4 arquivos: é só um buffer de uma hora para o controller. A retenção do IP fica no controller, em um lugar só.
 3. Tirar a query string (`\?.*`) dos dois logs.
 4. Comando `voodu caddy:settings`, que recebe o JSON, valida e recarrega.
 5. README com o formato do log e as permissões do arquivo (0600).
@@ -31,6 +31,6 @@ O `access.log` também grava a **query string inteira** hoje. Links com `?token=
 
 - Atualizar o plugin sem settings não muda nada além da query string.
 - Com a coleta ligada, um pedido vindo da Cloudflare grava o IP do visitante.
-- Um site parado não guarda IP além da retenção mais uma hora.
+- Um site parado não guarda IP no Caddy por mais de uma hora e meia.
 
 **Release:** `tag(minor)`, v1.1.0.

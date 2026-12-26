@@ -35,12 +35,12 @@ export default function sitemap(): MetadataRoute.Sitemap {
       changeFrequency: 'monthly',
       priority: 0.8,
     },
-    {
-      url: `${SITE_URL}/terms/`,
+    ...['/terms/', '/privacy/', '/pt-br/terms/', '/pt-br/privacy/'].map((path) => ({
+      url: `${SITE_URL}${path}`,
       lastModified: now,
-      changeFrequency: 'yearly',
+      changeFrequency: 'yearly' as const,
       priority: 0.3,
-    },
+    })),
   ];
 
   const docsRoutes: MetadataRoute.Sitemap = source.generateParams().map((p) => {

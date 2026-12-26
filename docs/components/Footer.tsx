@@ -1,3 +1,5 @@
+import Link from 'next/link';
+
 export default function Footer() {
   return (
     <footer className="border-t border-voodu-line py-10 pb-14 text-voodu-fg-mute font-mono text-[12.5px]">
@@ -13,7 +15,7 @@ export default function Footer() {
             product.
           </span>
         </div>
-        <div className="flex gap-5">
+        <div className="flex flex-wrap gap-x-5 gap-y-2">
           <a
             href="https://github.com/thadeu/clowk-voodu"
             target="_blank"
@@ -41,6 +43,12 @@ export default function Footer() {
           >
             Plugins
           </a>
+          <Link href="/privacy/" className="hover:text-voodu-fg transition-colors">
+            Privacy
+          </Link>
+          <Link href="/terms/" className="hover:text-voodu-fg transition-colors">
+            Terms
+          </Link>
         </div>
       </div>
     </footer>

@@ -4,7 +4,7 @@
 > for LLM ingestion. Source: https://voodu.clowk.in/docs
 > Curated index: https://voodu.clowk.in/llms.txt
 
-Last built: 2026-09-15T23:33:58.882Z
+Last built: 2026-12-26T17:58:28.794Z
 
 ---
 # Introduction
@@ -375,7 +375,7 @@ downtime per host. Volumes are kept.
 
    docker network rm voodu0
    docker network create --driver bridge \
-     --subnet 10.91.221.0/24 --ip-range 10.91.221.128/25 \
+     --subnet 10.91.221.0/24 --gateway 10.91.221.1 --ip-range 10.91.221.128/25 \
      -o com.docker.network.bridge.gateway_mode_ipv4=nat-unprotected \
      voodu0
 
@@ -2104,7 +2104,7 @@ The job spec is registered on apply; `voodu run` executes it. The build is cache
 
 **Build environment ≠ runtime environment.** The container that runs `docker build` is on the remote host, not your laptop. `RUN apt-get install …` runs there. Tarball excludes `.git` and `node_modules` by default — your `.dockerignore` controls the rest.
 
-**Statefulset build-mode goes through the same pipeline.** Voodu streams the source, builds, tags `<scope>-<name>:latest`, and the statefulset pulls the local tag. Useful for inline `postgres + extensions` or `redis + modules` shapes.
+**Statefulset build-mode goes through the same pipeline.** Voodu streams the source, builds, tags `<scope>-<name>:latest`, and the statefulset runs the local tag. A rebuild keeps the tag and changes the image under it, so the pods are replaced one ordinal at a time, from the highest one down, and keep their volumes. Useful for inline `postgres + extensions` or `redis + modules` shapes, and for your own service when it must run as one pod with a fixed address.
 
 ## See also
 
@@ -2541,9 +2541,22 @@ Routes are emitted in declaration order; first match wins. `path = "/"` collapse
 
 When `interval` is set, Caddy hits the deployment's `health_check =` path on every replica at that cadence. Replicas that fail are dropped from the upstream pool.
 
+## `tcp {}` block
+
+Turns the ingress into a TCP route with TLS. The router listens on `listen`, ends TLS, chooses the route by the name that the client sends in the TLS handshake (SNI), and sends plain TCP to the upstream. Many hosts share one port, one route each. Use it for a TCP protocol that is not HTTP, such as a job server.
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `listen` | int | the upstream `port` | The public port of the router. |
+
+- `tls {}` is required: SNI exists only in a TLS handshake.
+- `location {}` blocks are refused: TCP has no paths.
+- The router publishes the port only when the plugin is installed with it, for example `VOODU_CADDY_TCP_PORTS=7419` for voodu-caddy.
+
 ## Validation
 
 - `host` required (HCL parser enforces).
+- `tcp {}` without `tls {}`, or with `location {}` blocks → rejected at apply time.
 - `tls.on_demand = true` without `ask` → rejected by **voodu-caddy** at apply time. No `allow_all` fallback.
 
 The HCL parser does NOT enforce:
@@ -2667,6 +2680,24 @@ ingress "prod" "api" {
 ```
 
 Caddy probes `/` (or whatever the deployment declares as `health_check`) on each replica every 5s and drops failing ones from the pool.
+
+### TCP with TLS, chosen by SNI
+
+```hcl
+ingress "cloud" "paris-roma" {
+  host    = "paris--roma.eu-de-1.anway.clowk.in"
+  service = "paris-roma"
+  port    = 7419
+
+  tcp {
+    listen = 7419
+  }
+
+  tls {}
+}
+```
+
+A client connects with TLS to `paris--roma.eu-de-1.anway.clowk.in:7419`. Another ingress with another host can use the same `listen` port.
 
 ## Trade-offs
 
@@ -6016,9 +6047,23 @@ The install hook:
 1. Downloads the matching release binary (`voodu-caddy_linux_amd64` or `..._arm64`) into `$VOODU_PLUGIN_DIR/bin`.
 2. Creates the `voodu0` docker network if missing.
 3. Seeds state directories under `/opt/voodu/caddy/` (`data/`, `config/`, `routes/`).
-4. Pulls `caddy:2.8`.
-5. `docker run -d` it as `voodu-caddy` on `voodu0` with `--restart unless-stopped`. Publishes `:80`, `:443`, `:443/udp`, and `127.0.0.1:2019:2019`.
+4. Pulls `ghcr.io/thadeu/voodu-caddy:<plugin version>`, which is Caddy 2.11 with the `caddy-l4` module (TCP routes) and the `caddy-dns/cloudflare` module.
+5. `docker run -d` it as `voodu-caddy` on `voodu0` with `--restart unless-stopped`. Publishes `:80`, `:443`, `:443/udp`, `127.0.0.1:2019:2019`, and each port in `VOODU_CADDY_TCP_PORTS`.
 6. Waits up to 15s for `127.0.0.1:2019/config/` to respond.
+
+The image is pulled before the old container is removed, so a failed pull leaves the running Caddy in place. Each install replaces the container, so the HTTP ingress of the host stops for a few seconds.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CADDY_IMAGE` | `ghcr.io/thadeu/voodu-caddy:<version>` | The Caddy image. `caddy:2.8` rolls back to stock Caddy, which serves HTTP routes only. |
+| `VOODU_CADDY_TCP_PORTS` | none | Public ports for `tcp {}` ingresses, comma separated, such as `7419`. |
+
+The controller runs the install hook with its own environment, so a variable set in the shell of `voodu plugins:install` does not reach it. Put these settings in `/opt/voodu/caddy/install.env` on the host, one `VAR=value` per line. Each install reads this file.
+
+```bash
+echo 'VOODU_CADDY_TCP_PORTS=7419' | sudo tee -a /opt/voodu/caddy/install.env
+voodu plugins:install thadeu/voodu-caddy
+```
 
 State directories survive uninstall — certs in `/opt/voodu/caddy/data/` and route definitions in `/opt/voodu/caddy/routes/*.json` are preserved across reinstalls.
 
@@ -6033,6 +6078,7 @@ The plugin understands:
 - TLS via four shapes — see TLS section.
 - `location { path strip }` for path-based routing.
 - `lb { policy interval }` for active health checks + selection policy.
+- `tcp { listen }` for a TCP route with TLS, chosen by SNI (voodu-caddy 1.0 and voodu 0.18.36 or later).
 
 It does **not** support: `rewrite`, custom `headers`, middleware, redirect handlers, body transforms.
 
@@ -6050,6 +6096,30 @@ It does **not** support: `rewrite`, custom `headers`, middleware, redirect handl
 **On-demand without `ask`** is rejected at apply time — voodu-caddy refuses to issue without an authorization callback. Rationale: early experience without an app-driven gate had SSL races and ACME rate-limit hits.
 
 Policy grouping is by `(provider, email, on_demand)` tuple — operators sharing one email get one ACME account, while on-demand vs static stay in separate policies.
+
+## TCP routes with TLS
+
+An ingress with `tcp {}` is not an HTTP route. Caddy listens on the `listen` port with the layer4 app, ends TLS, picks the route by the name that the client sends in the TLS handshake (SNI), and proxies plain TCP to the upstreams. Many hosts share one port, one route each, and a name with no route gets no handshake.
+
+```hcl
+ingress "cloud" "paris-roma" {
+  host    = "paris--roma.eu-de-1.anway.clowk.in"
+  service = "paris-roma"
+  port    = 7419
+
+  tcp {
+    listen = 7419
+  }
+
+  tls {}
+}
+```
+
+- The port must be in `VOODU_CADDY_TCP_PORTS`, or no traffic reaches it.
+- `tls {}` is required. The host must be exact: wildcards and `on_demand` are refused, so a name that reaches the port cannot mint a certificate.
+- `location {}` blocks are refused, because TCP has no paths.
+- Each host gets its own certificate, from Let's Encrypt (HTTP-01 on `:80`) or from `provider = "internal"`.
+- Replicas are balanced with the `lb { policy }` of the ingress, `round_robin` by default.
 
 ## Active health checks
 
@@ -6152,9 +6222,9 @@ If `/load` fails, the route file is already persisted on disk — the next `appl
 
 **`ask` required for on_demand.** No `allow_all` escape hatch. Your app's `ask` endpoint decides which subdomains are real customers — that's what keeps the wildcard safe.
 
-**No DNS-01.** Wildcards only work via on-demand. ACME HTTP-01 can't validate them.
+**No DNS-01 yet.** The image carries the Cloudflare DNS module, but the plugin does not configure it yet. HTTP wildcards work only via on-demand, and TCP hosts get one certificate each. With many TCP hosts under one domain, mind the Let's Encrypt limit of new certificates per registered domain each week.
 
-**Single Caddy server, `:80` / `:443` only.** No listener-config knobs.
+**One HTTP server on `:80` / `:443`.** TCP routes get one layer4 server for each `listen` port.
 
 **State survives uninstall.** Certs and route definitions persist. Reinstalling picks up existing certs (no re-issuance), avoiding ACME rate-limit hits.
 
@@ -6916,6 +6986,35 @@ Skips comments and blank lines. Fails on syntax errors before writing anything.
 
 ---
 
+# voodu images
+
+URL: https://voodu.clowk.in/docs/cli/images/
+> Remove the docker images a host no longer needs.
+
+## Synopsis
+
+```bash
+voodu images prune [--dry-run] [--keep N]
+```
+
+Works on the box and from your machine, like every other command. The controller also runs this cleanup at 03:00 and 15:00 UTC. Set `VOODU_IMAGE_PRUNE_SCHEDULE` to another cron expression, or to `off`, to change that.
+
+## What stays
+
+This is not `docker image prune -a`. An image stays when:
+
+- A container uses it, even a stopped one
+- A manifest names it
+- It is `<app>:latest` of a deployment, statefulset, job or cronjob
+- It is one of the newest `--keep` builds of a deployment or statefulset (default 5, the size of the release history)
+- It was tagged in the last hour
+
+With `--keep` below 5, older releases stay in the history without their image, and `voodu rollback` to one fails with "image not present locally".
+
+Build cache is not touched.
+
+---
+
 # voodu plugins
 
 URL: https://voodu.clowk.in/docs/cli/plugins/
@@ -7103,6 +7202,80 @@ Remote info lives in `.git/config` under `[remote "<name>"]`. Listing/parsing go
 
 ---
 
+# voodu ssh
+
+URL: https://voodu.clowk.in/docs/cli/ssh/
+> Open a shell or run a command on the host of a remote, without looking up its user, host and key.
+
+`voodu ssh` goes to the host behind a [remote](/docs/cli/remote) with the user, host
+and key that the remote already has. You do not have to look them up in
+`vd remote list` first.
+
+## Subcommands
+
+| Command | Description |
+|---|---|
+| `connect` | Open an interactive shell on the host. Bare `vd ssh` does the same. |
+| `run` | Run one command on the host and return its exit code. |
+| `nohup` | Start a command in background on the host and return at once. |
+
+The target is `-r NAME`, else the `voodu` remote. The key is `VOODU_SSH_IDENTITY`,
+else the `:identity` suffix of the remote URL, else the ssh defaults
+(`~/.ssh/config`, agent, `~/.ssh/id_*`). This is the same precedence as every other
+command that goes to a remote.
+
+## `voodu ssh connect`
+
+```bash
+vd ssh connect -r prod
+vd ssh -r prod            # same
+```
+
+## `voodu ssh run`
+
+```bash
+vd ssh run -r prod -- docker ps -a
+vd ssh run -r prod -- ls -la "/opt/voodu/my dir"
+vd ssh run -r prod 'df -h | grep /dev'
+```
+
+Two forms:
+
+- **Several arguments** are an argv. vd quotes each word, so a word with a space stays
+  one word on the host. (Plain `ssh` joins the words with spaces and loses this.)
+- **One argument** is a shell line. vd sends it as it is, so pipes and redirects work.
+
+Put the flags of vd (`-r`) before the command. All the words after the command go to
+the host, flags too. Use `--` when the first word of the command starts with `-`.
+
+`run` asks for a TTY when your terminal is one, so `sudo` prompts, colors and `htop`
+work. In a pipe or a script it does not ask for a TTY.
+
+## `voodu ssh nohup`
+
+```bash
+vd ssh nohup -r prod -- ./backup.sh --full
+```
+
+```
+✓ started on ubuntu@1.2.3.4 (pid 48213)
+  log:    /tmp/vd-nohup-20261127-145300.log
+  follow: vd ssh run -r prod -- tail -f /tmp/vd-nohup-20261127-145300.log
+```
+
+The command starts with `nohup` and continues to run after the SSH session closes.
+Its stdout and stderr go to a log file on the host.
+
+| Flag | Default | Effect |
+|---|---|---|
+| `--log` | `/tmp/vd-nohup-<time>.log` | Log file on the host for the command output. |
+
+## See also
+
+- [`voodu remote`](/docs/cli/remote) — add and list the remotes that `vd ssh` uses.
+
+---
+
 # voodu stats
 
 URL: https://voodu.clowk.in/docs/cli/stats/
@@ -7194,6 +7367,61 @@ watch -n 2 vd stats myorg
 - Stopped pods are omitted by design — no cgroup to sample. Use `vd get pods` to see them.
 - Per-pod rows are deliberate: averaging hides the asymmetry that diagnoses memory leaks, unbalanced load, or a wedged replica. If you need aggregated numbers, fold them yourself from JSON.
 - The JSON wire shape carries the full record: `usage.cpu_percent`, `usage.memory_usage_bytes`, `usage.memory_percent`, `limits.memory_bytes`, `desired_replicas`, etc.
+
+---
+
+# voodu traffic and voodu waf
+
+URL: https://voodu.clowk.in/docs/cli/traffic/
+> Collect the requests that reach a host, and turn its firewall off and on.
+
+Traffic Analytics and the firewall live in the console. These commands are the
+switches on the host itself, for when the console is not there.
+
+## voodu traffic
+
+| Command | Description |
+|---|---|
+| `voodu traffic status` | What this host collects, for how long, and when the last request arrived. |
+| `voodu traffic enable` | Start to collect requests. |
+| `voodu traffic disable` | Stop. What is stored still expires on time. |
+
+The collection is off until somebody turns it on. It needs the
+[Caddy plugin](/docs/plugins/caddy).
+
+### What is stored
+
+Everything stays on the host, in `/opt/voodu/traffic`, readable only by the
+controller. The console copies it with a token that has the `traffic` scope.
+
+| Data | Kept for |
+|---|---|
+| Site, path, method, status, size, duration, country, browser, system, device | 7 days, or what you set |
+| Address of the visitor | 24 hours, or what you set. It can also be shortened, or not stored |
+| Query string, cookies, body, full User-Agent | Never |
+
+Ids in a path are grouped: `/users/42` is stored as `/users/:id`. Visitors are
+counted with a hash whose secret changes every day and is then destroyed.
+
+Countries come from [IP Geolocation by DB-IP](https://db-ip.com), downloaded once
+a month.
+
+## voodu waf
+
+| Command | Description |
+|---|---|
+| `voodu waf status` | The mode, the number of rules, and the rules that cannot run. |
+| `voodu waf off` | Stop applying every rule, now. |
+| `voodu waf on` | Apply the rules of the console again. |
+
+If a rule closed a site, or closed the console, run this on the host:
+
+```bash
+voodu waf off
+```
+
+It stays off, also when the console sends new rules, until `voodu waf on` or
+**Turn on** in the console.
 
 ---
 
@@ -7304,7 +7532,11 @@ says so. Any other firewall takes the same four rules in its own syntax.
 ## What it changes
 
 - `add` writes the peer to the controller's store and to
-  `/opt/voodu/wire/peers.conf`, then runs `wg addconf wg0` on that file; a removed peer is dropped with `wg set`.
+  `/opt/voodu/wire/peers.conf`, runs `wg addconf wg0` on that file, and adds
+  the kernel route to the peer's container subnet through `wg0` (wg-quick
+  only routes the peers in `wg0.conf`, at `up`). `remove` drops both.
+- After a reboot the peers come back with `wg0` (PostUp) and their routes
+  with the controller, seconds later.
 - The mesh DNS reads its peer list from `wg0`, so a new peer's names resolve
   within 30 seconds. Nothing to restart.
 - `add` and `remove` land in the activity trail.
@@ -8289,10 +8521,25 @@ Authorization: Bearer pat_<28-char base64url>
 
 | Scope | Grants |
 |---|---|
-| `read` | `GET` endpoints (`/stats`, `/pods`, `/pods/{name}`, `/pods/{name}/logs`) |
-| `actions` | mutation endpoints (currently just `/pods/{name}/restart`) |
+| `read` | `GET` endpoints (`/stats`, `/system`, `/pods`, `/pods/{name}`, `/pods/{name}/logs`, `/logs`, `/metrics`, `/activity`, `/plugins`) |
+| `config:read` | `GET /config`, values masked by default |
+| `config` | `POST /config` and `DELETE /config` |
+| `actions` | `/pods/{name}/restart`, `/images/prune`, plugin install and removal, PAT list and revoke |
+| `deploy` | the `/deploy/*` subtree |
+| `manifests` | the resource routes: apply, delete, restart, rollback, stop and start, and the manifest reads. See [Resources](#resources). |
+| `traffic` | the `/traffic` subtree: requests **with the visitor's address**, traffic settings and the firewall. See [Traffic](#traffic). Refused for a PAT with `--resource-scopes`. |
 
-A PAT can carry both. Read-only PATs requested by an `actions` endpoint receive `403 Forbidden`. Operators typically mint a single `read,actions` PAT per WebUI island; a `read`-only PAT is appropriate for view-only operator roles or external dashboards.
+A PAT can carry several scopes.
+
+### Resource scopes
+
+A PAT can also be limited to some **resource scopes**, the first label of a manifest (`statefulset "cloud" "paris-roma"` is in scope `cloud`):
+
+```bash
+vd pat create --name anway-cloud --scope manifests,config,read --resource-scopes cloud
+```
+
+The resource, config and pod action routes then refuse any other scope with `403`. Without `--resource-scopes`, a PAT reaches every scope, as before. The read routes (`/pods`, `/logs`, `/stats`, `/metrics`) are not filtered yet: give a scoped token `read` only when it may see the whole host. Read-only PATs requested by an `actions` endpoint receive `403 Forbidden`. Operators typically mint a single `read,actions` PAT per WebUI island; a `read`-only PAT is appropriate for view-only operator roles or external dashboards.
 
 ### Failure modes
 
@@ -8318,6 +8565,28 @@ All responses use the standard envelope:
 ```json
 { "status": "ok" | "error", "data": { ... }, "error": "..." }
 ```
+
+### Traffic
+
+Every route needs the `traffic` scope, reads included. The dump has addresses, so serve this plane over HTTPS.
+
+| Route | What it does |
+|---|---|
+| `GET /traffic` | Settings in use, health of the collection, disk, and the state of the firewall. |
+| `GET /traffic/dump?since=<unix_ts>` | One request per line, NDJSON, newer than `since`. The same contract as `/metrics/dump`. A line can repeat: replace by `id`. |
+| `PUT /traffic/settings` | The whole settings document, with a `version`. |
+| `PUT /traffic/waf` | The whole firewall, with a `version`. Add `?turn_on=true` to undo `vd waf off`. |
+| `POST /traffic/forget` | `{"ip": "..."}`: delete an address from this host. |
+| `DELETE /traffic/requests` | Delete every stored request. |
+
+Settings and firewall are applied before the answer:
+
+| Status | Meaning |
+|---|---|
+| `200` | Caddy runs it. |
+| `409` | This host already has a newer version. |
+| `422` | The document is not valid. |
+| `502` | The router refused it, or is not there. The last good version is still in use. |
 
 ### `GET /api/pat/v1/stats`
 
@@ -8397,6 +8666,37 @@ Requires `actions` scope. Subject to per-PAT rate limiting.
 | `400` | container's kind is not restartable (job / cronjob have no rolling-restart semantics) |
 | `404` | no container with that name |
 | `429` | rate limit exceeded |
+
+## Resources
+
+These routes need the `manifests` scope. Every route takes an explicit `scope` query value, and the PAT must hold it; a missing scope is `400`. Mutations are rate limited like every action.
+
+| Route | Does |
+|---|---|
+| `GET /api/pat/v1/manifests?scope=&kind=` | the manifests of one scope, optionally of one kind |
+| `GET /api/pat/v1/describe?kind=&scope=&name=` | one resource: manifest and status, as `vd describe` |
+| `POST /api/pat/v1/apply` | applies a manifest or a JSON array of manifests. `?dry_run=true`, `?prune=true` and `?force=true` work as in `vd apply`. |
+| `DELETE /api/pat/v1/resource?scope=&name=` | removes a resource. `&ordinal=N` removes one statefulset pod; `&prune=true` also removes volumes. |
+| `DELETE /api/pat/v1/scope?scope=` | removes every resource of the scope |
+| `POST /api/pat/v1/restart?kind=&scope=&name=` | rolling restart |
+| `POST /api/pat/v1/rollback?kind=&scope=&name=` | rolls a deployment back |
+| `POST /api/pat/v1/pods/{name}/stop` | stops one container |
+| `POST /api/pat/v1/pods/{name}/start` | starts it again |
+
+Config stays on `/config` with the `config:read` and `config` scopes.
+
+### Apply policy
+
+The PAT plane is reachable from the network, so its apply accepts a safe subset of the manifest surface. The check is an allowlist: a field added to manifests later is refused here until it is reviewed.
+
+| Accepted | Refused |
+|---|---|
+| kinds `deployment`, `statefulset`, `ingress` | `job`, `cronjob`, `asset`, and plugin kinds (`postgres`, `redis`, …): a plugin kind can install a plugin, and an install runs code on the host |
+| `image`, `replicas`, `command`, `env`, `restart`, `health_check`, `volume_claims`, `depends_on`, `resources`, `logs`, `inits`, `probes`, `drain`, `autoscale`, `keep_releases` | `build` (an image is required), `volumes`, `env_file`, `network_mode`, `networks`, `cap_add`, `ulimits`, `docker_options`, `extra_hosts`, `env_from`, `on_deploy`, `on_probe`, `post_deploy`, `release` |
+| `ports` bound to `127.0.0.1:<host>:<container>` | any other port: `ports = ["7419"]` publishes on a random **public** host port |
+| ingress `host`, `service`, `port`, `tls`, `locations`, `lb`, `tcp` | `tls.on_demand` and `tls.ask` |
+
+An ingress reaches its service on the `voodu0` network, so a workload behind an ingress needs no `ports`.
 
 ## Defense in depth
 
