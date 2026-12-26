@@ -11,10 +11,10 @@ Telas: https://claude.ai/artifact/8cs12Ff56QvX7G68jzD9QY
 |---|---|---|---|
 | [M1](m1-caddy-traffic-log.md) `[ ]` | Log de tráfego com IP, User-Agent e sem query string | voodu-caddy | — |
 | [M2](m2-privacy-terms.md) `[ ]` | Privacy e Terms: LGPD e leis dos EUA | clowk-voodu/docs, clowk-lp | — |
-| [M3](m3-collect-store-api.md) `[ ]` | Coleta, país, armazenamento e API | clowk-voodu | M1 |
-| [M4](m4-analytics-screen.md) `[ ]` | Tela Traffic Analytics | voodu-webui | M2, M3 |
+| [M3](m3-collect-store-api.md) `[ ]` | Coleta, país, NDJSON e dump | clowk-voodu | M1 |
+| [M4](m4-analytics-screen.md) `[ ]` | Poller, banco e tela Traffic Analytics | voodu-webui | M2, M3 |
 | [M5](m5-configurations.md) `[ ]` | Traffic Configurations | os três do Voodu | M4 |
-| [M6](m6-waf-engine.md) `[ ]` | Motor do WAF: allow, block, record | voodu-caddy, clowk-voodu | M5 |
+| [M6](m6-waf-engine.md) `[ ]` | Motor do WAF: allow, block, record | os três do Voodu | M5 |
 | [M7](m7-waf-screen.md) `[ ]` | Telas do WAF | voodu-webui | M6 |
 | [M8](m8-rate-limit.md) `[ ]` | Slow down e "Only through Cloudflare" | os três do Voodu | M7 |
 | [M9](m9-alerts.md) `[ ]` | Alertas de tráfego | voodu-webui | M4 (o do WAF pede M7) |
@@ -24,7 +24,7 @@ M4 já entrega valor sozinho. O WAF começa só depois de a coleta rodar alguns 
 
 ## Decisões fechadas
 
-- O IP completo fica 24h, só no servidor. A webui lê ao vivo e não grava.
+- O IP completo fica 24h no servidor e na webui, contadas a partir da requisição. Depois é apagado nos dois lados.
 - Cada requisição fica 7 dias, com limite de disco. Os totais por hora ficam 30 dias.
 - Em 30 dias, só dá para filtrar por host, país e response.
 - O país vem de uma base local (DB-IP Lite), com o link de atribuição que a licença pede.
@@ -33,11 +33,12 @@ M4 já entrega valor sozinho. O WAF começa só depois de a coleta rodar alguns 
 
 ## Decisões que este plano toma (diga se quiser outra)
 
-1. **Arquivos NDJSON em `/opt/voodu/traffic`**, o mesmo formato que as métricas já usam, sem dependência nova. SQLite foi medido e não compensou (tabela abaixo).
-2. **As regras do WAF moram no controller de cada servidor.** A webui só edita. Se ela cair, o WAF continua.
-3. **Escopo novo de PAT: `traffic`.** Ele libera ver IPs, mudar configurações e editar regras. Os totais, sem IP, continuam no `read`. Quem já tem PAT precisa criar outro para usar o Traffic inteiro.
-4. **Tudo nasce desligado para quem atualiza.** Coleta, HTTP para HTTPS e WAF só ligam por escolha.
-5. **Cores:** 4xx em âmbar e 5xx em vermelho, como já é na webui. "Block" também em vermelho, uma exceção à regra "vermelho só para erro", a registrar no CLAUDE.md da webui.
+1. **O mesmo fluxo de metrics e activity:** o controller grava NDJSON, o poller puxa o dump e o Rails salva no banco `metrics`. A tela só lê do Rails. Nenhum banco novo no controller.
+2. **Campos em JSON com virtual columns** nas tabelas do banco `metrics`. No `primary`, que pode ser Postgres, só o campo JSON.
+3. **O Rails é a fonte das regras do WAF e das configurações.** Um job envia por PAT, o controller guarda no etcd embutido e o Caddy decide em memória. Se a webui cair, o WAF continua.
+4. **Escopo novo de PAT: `traffic`,** para o dump, as configurações e o WAF. Quem já tem PAT precisa criar outro.
+5. **Tudo nasce desligado para quem atualiza.** Coleta, HTTP para HTTPS e WAF só ligam por escolha.
+6. **Cores:** 4xx em âmbar e 5xx em vermelho, como já é na webui. "Block" também em vermelho, uma exceção à regra "vermelho só para erro", a registrar no CLAUDE.md da webui.
 
 ## O que foi provado antes de escrever
 
@@ -55,20 +56,17 @@ Teste em um Caddy 2.11.4 compilado com os módulos de hoje mais `caddy-maxmind-g
 | E se faltar a base de países? | **Também recusa a config inteira** |
 | Um site parado gira o log de 1 em 1 hora? | Só com `roll_minutes`; com `roll_interval` o arquivo fica parado |
 
-### NDJSON ou SQLite
+### JSON com virtual columns
 
-Montar a tela inteira (totais, visitantes e sete listas), com dados gerados e 2 núcleos, uma medição:
+Montar a tela inteira no SQLite, com 300 mil requisições geradas, uma medição:
 
-| Requisições em 7 dias | NDJSON | SQLite |
-|---|---|---|
-| 52 mil (o volume atual), sem filtro | 109 ms | 231 ms |
-| 52 mil, três filtros | 88 ms | 80 ms |
-| 1 milhão, sem filtro | 2,4 s | 6,4 s |
-| 1 milhão, três filtros | 1,6 s | 1,2 s |
-| Disco com 1 milhão | 22 MB com gzip | 137 MB |
-| Binário | sem mudança | cerca de 5,6 MB a mais |
+| | Sem filtro | Três filtros | Disco |
+|---|---|---|---|
+| Colunas reais | 1,1 s | 0,3 s | 34 MB |
+| JSON e virtual columns | 2,5 s | 2,0 s | 69 MB |
+| JSON, virtual columns e índice com host, país e status | 2,1 s | 0,2 s | 76 MB |
 
-O SQLite só ganha com filtros, e por pouco. Rever se um servidor passar de 1 milhão de requisições em 7 dias.
+Usa o dobro de disco, mas um campo novo não reescreve as linhas antigas. O volume atual é de cerca de 52 mil em 7 dias.
 
 ### Cuidado do WAF
 

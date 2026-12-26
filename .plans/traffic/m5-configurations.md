@@ -23,14 +23,15 @@
 
 ## Tarefas
 
-1. Controller: `GET` e `PUT /api/pat/v1/traffic/settings`, com escopo `traffic`, validação e registro no trail. Guarda no etcd e manda para o plugin (`caddy:settings`).
+1. Rails: tabela `traffic_settings`, uma linha por servidor, com as opções em um campo JSON. Um job envia tudo ao controller, com número de versão: `PUT /api/pat/v1/traffic/settings`, escopo `traffic`. O controller valida, guarda no etcd, manda para o plugin (`caddy:settings`) e responde com a versão aplicada. Este envio é a base que o WAF usa no M6.
 2. voodu-caddy: `trust_cloudflare`, `trusted_proxies` e o redirect 308 por host. O redirect nunca pega `/.well-known/acme-challenge/`, e não se aplica quando a Cloudflare está em modo Flexible, porque vira loop. Detectar pelo `X-Forwarded-Proto` antes de ligar e avisar.
 3. Webui: a tela, com "All servers" ou um servidor. Se os valores diferem entre servidores, o campo mostra "Mixed" e só muda o que você tocar.
-4. Excluir pede confirmação e diz o que será apagado.
+4. Excluir pede confirmação e diz o que será apagado. Vale para os dois lados: banco do Rails, pasta do poller, NDJSON do servidor e logs do Caddy. Com um servidor fora do ar, a tela mostra que falta apagar lá, e o job insiste.
+   - Os prazos de retenção também valem para os dois lados.
 5. "Ignorar estes IPs" tira da contagem, mas não tira do WAF.
 
 ## Pronto quando
 
 - Mudar uma opção chega aos dois servidores, e a tela mostra qual aplicou e qual falhou.
 - `http://cronota.clowk.in` responde 308 para HTTPS.
-- Um IP excluído não aparece mais nos arquivos de tráfego nem nos logs do Caddy.
+- Um IP excluído não aparece mais no banco, nos arquivos de tráfego nem nos logs do Caddy.
