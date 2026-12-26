@@ -9,9 +9,9 @@ Telas: https://claude.ai/artifact/8cs12Ff56QvX7G68jzD9QY
 
 | # | Milestone | Repositório | Depende de |
 |---|---|---|---|
-| [M1](m1-caddy-traffic-log.md) `[ ]` | Log de tráfego com IP, User-Agent e sem query string | voodu-caddy | — |
+| [M1](m1-caddy-traffic-log.md) `[x]` | Log de tráfego com IP, User-Agent e sem query string | voodu-caddy | — |
 | [M2](m2-privacy-terms.md) `[ ]` | Privacy e Terms: LGPD e leis dos EUA | clowk-voodu/docs, clowk-lp | — |
-| [M3](m3-collect-store-api.md) `[ ]` | Coleta, país, NDJSON e dump | clowk-voodu | M1 |
+| [M3](m3-collect-store-api.md) `[x]` | Coleta, país, NDJSON e dump | clowk-voodu | M1 |
 | [M4](m4-analytics-screen.md) `[ ]` | Poller, banco e tela Traffic Analytics | voodu-webui | M2, M3 |
 | [M5](m5-configurations.md) `[ ]` | Traffic Configurations | os três do Voodu | M4 |
 | [M6](m6-waf-engine.md) `[ ]` | Motor do WAF: allow, block, record | os três do Voodu | M5 |
@@ -21,6 +21,8 @@ Telas: https://claude.ai/artifact/8cs12Ff56QvX7G68jzD9QY
 
 M1 e M2 podem andar juntos. **M2 precisa estar no ar antes de a coleta de IP ligar em produção.**
 M4 já entrega valor sozinho. O WAF começa só depois de a coleta rodar alguns dias, porque é ela que mostra o que bloquear.
+
+`[x]` quer dizer pronto e testado no código. As conferências em um servidor real estão no fim de cada plano e ainda faltam.
 
 ## Decisões fechadas
 

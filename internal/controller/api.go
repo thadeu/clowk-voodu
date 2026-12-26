@@ -220,6 +220,10 @@ type API struct {
 	// case via `vd plugins:install <name>`.
 	PluginInstaller *plugins.Installer
 
+	// Traffic is the collection of requests and the firewall. Nil answers
+	// 503.
+	Traffic *Traffic
+
 	// OnPluginInstalled runs after a plugin installs cleanly. The server
 	// wires it to a full resync: resources that failed while the plugin
 	// was broken (ingress apply exiting 127 with no binary) are not
@@ -440,6 +444,11 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /pats", a.handlePATList)
 	mux.HandleFunc("DELETE /pats/{id}", a.handlePATRevoke)
 
+	mux.HandleFunc("GET /traffic", a.withTraffic(a.handleTrafficStatus))
+	mux.HandleFunc("POST /traffic/enable", a.handleTrafficCollect(true))
+	mux.HandleFunc("POST /traffic/disable", a.handleTrafficCollect(false))
+	mux.HandleFunc("POST /traffic/waf/on", a.handleWAFSwitch(true))
+	mux.HandleFunc("POST /traffic/waf/off", a.handleWAFSwitch(false))
 	mux.HandleFunc("GET /wire", a.handleWireStatus)
 	mux.HandleFunc("GET /wire/ufw", a.handleWireUFW)
 	mux.HandleFunc("POST /wire/peers", a.handleWirePeerAdd)

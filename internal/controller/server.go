@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"go.voodu.clowk.in/internal/activity"
@@ -90,6 +91,10 @@ type Config struct {
 	// ask and "what was the CPU last month" is not. Operator override
 	// via `--activity-retention` / `VOODU_ACTIVITY_RETENTION`.
 	ActivityRetention time.Duration
+
+	// TrafficDir is where the requests are kept. Defaults to
+	// `paths.TrafficDir()` when empty.
+	TrafficDir string
 
 	// ImagePruneSchedule is the cron expression (UTC) of the automatic image
 	// cleanup. Empty or "off" leaves only the manual runs.
@@ -193,6 +198,10 @@ type Server struct {
 	activityWriter *activity.Writer
 	cancelActivity context.CancelFunc
 	activityDone   chan struct{}
+
+	// Traffic: the collector of requests and the timers of the firewall.
+	cancelTraffic context.CancelFunc
+	trafficDone   sync.WaitGroup
 }
 
 func NewServer(cfg Config) *Server {
@@ -613,6 +622,10 @@ func (s *Server) Start(ctx context.Context) error {
 		s.cfg.Logger.Printf("plugin %s installed, resyncing every resource", name)
 
 		s.rec.Resync()
+
+		if err := s.api.Traffic.Resend(context.Background()); err != nil {
+			s.cfg.Logger.Printf("traffic: %v", err)
+		}
 	}
 
 	// Wall-clock dispatcher. Lives on its own goroutine so a slow tick
@@ -777,6 +790,8 @@ func (s *Server) Start(ctx context.Context) error {
 		}()
 	}
 
+	s.startTraffic(store, invoker)
+
 	s.http = &http.Server{
 		Addr:              s.cfg.HTTPAddr,
 		Handler:           s.api.Handler(),
@@ -880,7 +895,30 @@ func (s *Server) PATAddr() string {
 	return s.httpPAT.Addr
 }
 
+// startTraffic runs the collector and the timers of the firewall.
+func (s *Server) startTraffic(store Store, invoker PluginInvoker) {
+	dir := s.cfg.TrafficDir
+
+	if dir == "" {
+		dir = paths.TrafficDir()
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	s.api.Traffic = NewTraffic(store, invoker, dir, s.cfg.Logger)
+	s.cancelTraffic = cancel
+
+	s.trafficDone.Go(func() { s.api.Traffic.Run(ctx) })
+	s.trafficDone.Go(func() { s.api.Traffic.Collector.Run(ctx) })
+}
+
 func (s *Server) teardown() {
+	if s.cancelTraffic != nil {
+		s.cancelTraffic()
+	}
+
+	s.trafficDone.Wait()
+
 	// Metrics sampler stops first — it owns a writer holding a
 	// file fd, and we want the file flushed + closed before the
 	// process exits so the tail of the kernel page cache hits disk.

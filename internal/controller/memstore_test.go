@@ -22,6 +22,7 @@ type memStore struct {
 	triggers map[string]*Trigger          // ID → Trigger (mirror of /triggers/<id>)
 	podIPs   map[string]string            // PodIPAddrKey / PodIPPodKey → value, as in etcd
 	wire     map[string]WirePeer          // address → peer
+	traffic  map[string][]byte            // name → document
 	rev      int64
 
 	watchers []chan WatchEvent
@@ -37,6 +38,7 @@ func newMemStore() *memStore {
 		triggers: map[string]*Trigger{},
 		podIPs:   map[string]string{},
 		wire:     map[string]WirePeer{},
+		traffic:  map[string][]byte{},
 	}
 }
 
@@ -557,6 +559,22 @@ func (m *memStore) GetTrigger(_ context.Context, id string) (*Trigger, error) {
 	cp := *t
 
 	return &cp, nil
+}
+
+func (m *memStore) PutTraffic(_ context.Context, name string, document []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.traffic[name] = document
+
+	return nil
+}
+
+func (m *memStore) GetTraffic(_ context.Context, name string) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return m.traffic[name], nil
 }
 
 func (m *memStore) PutWirePeer(_ context.Context, p WirePeer) error {

@@ -16,11 +16,11 @@ O controller não responde perguntas da tela. Quem filtra e soma é o Rails (M4)
    - host que não pertence a nenhum ingress vira `other`, para um scanner não encher a base com nomes inventados.
 3. `internal/traffic/writer.go`: NDJSON em `/opt/voodu/traffic`, com permissão 0600.
    - `recent/<dia>-<hora>.ndjson`: as últimas 24h, **com IP**;
-   - `requests/<dia>.ndjson.gz`: até 7 dias, **sem IP**.
+   - `requests/<dia>-<hora>.ndjson.gz`: até 7 dias, **sem IP**. Um arquivo por hora: arquivar de novo troca só aquela hora.
 4. `internal/traffic/purge.go`, a cada 10 minutos: copia cada hora vencida para `requests/` sem o IP e apaga o arquivo da hora. Apaga dias vencidos e, no limite de disco, os mais antigos. Se faltar espaço no servidor, a coleta para antes de atrapalhar os apps. A troca de arquivo é atômica.
 5. API de PAT, com o escopo novo `traffic`, porque o dump leva IP:
    - `GET /api/pat/v1/traffic/dump?since=<unix>`: uma linha NDJSON por requisição, no contrato de `/metrics/dump`;
-   - `DELETE /api/pat/v1/traffic/ips/{ip}`: tira o IP de `recent/` e dos logs do Caddy. Entra no trail de atividade sem o IP escrito nele.
+   - `POST /api/pat/v1/traffic/forget`, com o IP no corpo, porque a URL vai para os logs: tira o IP de `recent/` e dos logs do Caddy. Entra no trail de atividade sem o IP escrito nele.
 6. CLI: `vd traffic enable`, `disable` e `status`.
 
 ## Testes

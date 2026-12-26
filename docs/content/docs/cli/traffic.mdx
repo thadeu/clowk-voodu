@@ -1,0 +1,52 @@
+---
+title: voodu traffic and voodu waf
+description: Collect the requests that reach a host, and turn its firewall off and on.
+---
+
+Traffic Analytics and the firewall live in the console. These commands are the
+switches on the host itself, for when the console is not there.
+
+## voodu traffic
+
+| Command | Description |
+|---|---|
+| `voodu traffic status` | What this host collects, for how long, and when the last request arrived. |
+| `voodu traffic enable` | Start to collect requests. |
+| `voodu traffic disable` | Stop. What is stored still expires on time. |
+
+The collection is off until somebody turns it on. It needs the
+[Caddy plugin](/docs/plugins/caddy).
+
+### What is stored
+
+Everything stays on the host, in `/opt/voodu/traffic`, readable only by the
+controller. The console copies it with a token that has the `traffic` scope.
+
+| Data | Kept for |
+|---|---|
+| Site, path, method, status, size, duration, country, browser, system, device | 7 days, or what you set |
+| Address of the visitor | 24 hours, or what you set. It can also be shortened, or not stored |
+| Query string, cookies, body, full User-Agent | Never |
+
+Ids in a path are grouped: `/users/42` is stored as `/users/:id`. Visitors are
+counted with a hash whose secret changes every day and is then destroyed.
+
+Countries come from [IP Geolocation by DB-IP](https://db-ip.com), downloaded once
+a month.
+
+## voodu waf
+
+| Command | Description |
+|---|---|
+| `voodu waf status` | The mode, the number of rules, and the rules that cannot run. |
+| `voodu waf off` | Stop applying every rule, now. |
+| `voodu waf on` | Apply the rules of the console again. |
+
+If a rule closed a site, or closed the console, run this on the host:
+
+```bash
+voodu waf off
+```
+
+It stays off, also when the console sends new rules, until `voodu waf on` or
+**Turn on** in the console.

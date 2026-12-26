@@ -95,6 +95,15 @@ const (
 	// applies only a safe subset of the manifest surface (patpolicy.go), and
 	// a PAT with ResourceScopes reaches only those resource scopes.
 	ScopeManifests Scope = "manifests"
+
+	// ScopeTraffic grants the requests that reached this host, with the
+	// address of each visitor, and writes the traffic settings and the
+	// firewall.
+	//
+	// Not part of `read`: an address is personal data, and a read PAT made
+	// before this scope existed was not created to carry it. Not part of
+	// `actions` either: whoever writes the firewall can close a site.
+	ScopeTraffic Scope = "traffic"
 )
 
 // scopeOrder fixes the wire order of a normalised scope list.
@@ -103,7 +112,7 @@ const (
 // before `read` and `config:read` before `deploy`, which reads as arbitrary
 // to anyone looking at a PAT. This runs least-powerful to most, so the shape
 // of a token is legible at a glance.
-var scopeOrder = []Scope{ScopeRead, ScopeConfigRead, ScopeConfig, ScopeActions, ScopeDeploy, ScopeManifests}
+var scopeOrder = []Scope{ScopeRead, ScopeConfigRead, ScopeConfig, ScopeActions, ScopeDeploy, ScopeManifests, ScopeTraffic}
 
 // patTokenPrefix is the public prefix on every emitted token. Two
 // reasons it's explicit rather than implicit:

@@ -40,6 +40,7 @@ Authorization: Bearer pat_<28-char base64url>
 | `actions` | `/pods/{name}/restart`, `/images/prune`, plugin install and removal, PAT list and revoke |
 | `deploy` | the `/deploy/*` subtree |
 | `manifests` | the resource routes: apply, delete, restart, rollback, stop and start, and the manifest reads. See [Resources](#resources). |
+| `traffic` | the `/traffic` subtree: requests **with the visitor's address**, traffic settings and the firewall. See [Traffic](#traffic). Refused for a PAT with `--resource-scopes`. |
 
 A PAT can carry several scopes.
 
@@ -77,6 +78,28 @@ All responses use the standard envelope:
 ```json
 { "status": "ok" | "error", "data": { ... }, "error": "..." }
 ```
+
+### Traffic
+
+Every route needs the `traffic` scope, reads included. The dump has addresses, so serve this plane over HTTPS.
+
+| Route | What it does |
+|---|---|
+| `GET /traffic` | Settings in use, health of the collection, disk, and the state of the firewall. |
+| `GET /traffic/dump?since=<unix_ts>` | One request per line, NDJSON, newer than `since`. The same contract as `/metrics/dump`. A line can repeat: replace by `id`. |
+| `PUT /traffic/settings` | The whole settings document, with a `version`. |
+| `PUT /traffic/waf` | The whole firewall, with a `version`. Add `?turn_on=true` to undo `vd waf off`. |
+| `POST /traffic/forget` | `{"ip": "..."}`: delete an address from this host. |
+| `DELETE /traffic/requests` | Delete every stored request. |
+
+Settings and firewall are applied before the answer:
+
+| Status | Meaning |
+|---|---|
+| `200` | Caddy runs it. |
+| `409` | This host already has a newer version. |
+| `422` | The document is not valid. |
+| `502` | The router refused it, or is not there. The last good version is still in use. |
 
 ### `GET /api/pat/v1/stats`
 

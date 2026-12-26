@@ -226,6 +226,19 @@ func (a *API) PATHandler(logger *log.Logger, actionRate float64, actionBurst int
 	mux.HandleFunc("GET /api/pat/v1/plugins",
 		auth.Middleware(ScopeRead, a.handlePATPluginList))
 
+	// Traffic: the requests with their addresses, the settings, and the
+	// firewall. Its own scope for reads too. See ScopeTraffic.
+	traffic := func(next func(*Traffic, http.ResponseWriter, *http.Request)) http.HandlerFunc {
+		return auth.Middleware(ScopeTraffic, patWholeHost(a.withTraffic(next)))
+	}
+
+	mux.HandleFunc("GET /api/pat/v1/traffic", traffic(a.handleTrafficStatus))
+	mux.HandleFunc("GET /api/pat/v1/traffic/dump", traffic(a.handleTrafficDump))
+	mux.HandleFunc("PUT /api/pat/v1/traffic/settings", traffic(a.handleTrafficSettings))
+	mux.HandleFunc("PUT /api/pat/v1/traffic/waf", traffic(a.handleWAFPut))
+	mux.HandleFunc("POST /api/pat/v1/traffic/forget", traffic(a.handleTrafficForget))
+	mux.HandleFunc("DELETE /api/pat/v1/traffic/requests", traffic(a.handleTrafficClear))
+
 	// Action endpoints — scope=actions + per-PAT rate limit.
 	mux.HandleFunc("POST /api/pat/v1/pods/{name}/restart",
 		auth.Middleware(ScopeActions, limiter.Middleware(a.handlePATPodRestart)))

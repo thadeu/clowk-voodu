@@ -80,6 +80,16 @@ const (
 	ActionWireAdd    Action = "wire.add"
 	ActionWireRemove Action = "wire.remove"
 
+	// Traffic: who may be seen, and who may come in. ActionTrafficForget has
+	// no address in it — the trail would keep what the person asked to
+	// delete.
+	ActionTrafficSettings Action = "traffic.settings"
+	ActionTrafficForget   Action = "traffic.forget"
+	ActionTrafficClear    Action = "traffic.clear"
+	ActionWAFUpdate       Action = "waf.update"
+	ActionWAFOn           Action = "waf.on"
+	ActionWAFOff          Action = "waf.off"
+
 	// ActionImagePrune removes images from the host, by hand or on schedule.
 	ActionImagePrune Action = "image.prune"
 )

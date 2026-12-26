@@ -115,6 +115,8 @@ Scopes:
   manifests    — apply, delete, restart, rollback, stop/start and read
                  resources, with the PAT apply policy (no host volumes,
                  host network, builds, plugin kinds or public ports)
+  traffic      — the requests of each site WITH the visitor's address, the
+                 traffic settings and the firewall (WAF)
 
 Defaults to "read" only. Scopes are additive and independent: a token
 scoped to deploy alone can do nothing but deploy.

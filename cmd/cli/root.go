@@ -62,6 +62,8 @@ Use ":" syntax as shorthand for subcommands:
 		newSelfUpdateCmd(),
 		newPATCmd(),
 		newWireCmd(),
+		newTrafficCmd(),
+		newWAFCmd(),
 		newSSHCmd(),
 		newDeployCmd(),
 	)

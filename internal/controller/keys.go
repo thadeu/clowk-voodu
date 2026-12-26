@@ -56,6 +56,11 @@ const (
 	// tunnel address: the value an operator sees in `vd wire list` and
 	// passes to `vd wire remove`.
 	prefixWirePeers = "/wire/peers/"
+
+	// prefixTraffic holds the traffic documents under `/traffic/<name>`:
+	// `settings`, `waf` (the rules as the console sent them) and
+	// `waf-switch` (`vd waf off`).
+	prefixTraffic = "/traffic/"
 )
 
 // Kind is the type of a declared resource. New kinds added in later
@@ -266,6 +271,9 @@ func PodIPPodPrefix(scope, name string) string {
 func PodIPPodKey(scope, name string, ordinal int) string {
 	return PodIPPodPrefix(scope, name) + strconv.Itoa(ordinal)
 }
+
+// TrafficKey returns "/traffic/<name>" — one traffic document.
+func TrafficKey(name string) string { return prefixTraffic + name }
 
 // WirePeerKey returns "/wire/peers/<address>" — one WireGuard peer.
 func WirePeerKey(address string) string {

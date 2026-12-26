@@ -86,6 +86,11 @@ func MetricsDir() string { return filepath.Join(CacheDir(), "metrics") }
 // exists anywhere — nothing regenerates it.
 func ActivityDir() string { return filepath.Join(StateDir(), "activity") }
 
+// TrafficDir holds the requests that reached this host, the country
+// database and the visitor salts. See internal/traffic. Only the
+// controller reads it, except geo/, which Caddy mounts.
+func TrafficDir() string { return filepath.Join(Root(), "traffic") }
+
 // WirePeersConf is the wg-native peers file voodu keeps for wg0, reapplied
 // by `wg addconf` on boot (PostUp in wg0.conf) and on controller start.
 func WirePeersConf() string { return filepath.Join(Root(), "wire", "peers.conf") }

@@ -148,6 +148,11 @@ type Store interface {
 	PutWirePeer(ctx context.Context, p WirePeer) error
 	ListWirePeers(ctx context.Context) ([]WirePeer, error)
 	DeleteWirePeer(ctx context.Context, address string) (bool, error)
+
+	// Traffic documents (see traffic.go). GetTraffic is (nil, nil) when
+	// the document was never written.
+	PutTraffic(ctx context.Context, name string, document []byte) error
+	GetTraffic(ctx context.Context, name string) ([]byte, error)
 }
 
 // WatchEvent is a single change observed on /desired/*.
