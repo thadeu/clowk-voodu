@@ -185,7 +185,7 @@ func (b *box) contains(text string) []string {
 func TestCollect_OneRequest(t *testing.T) {
 	b := newBox(t)
 
-	b.write(hit{at: b.now, uri: "/users/42?token=secret", ip: visitorIP, ua: safari, status: 403, extra: `,"waf":"block:admin","waf_seen":"cn"`}.line())
+	b.write(hit{at: b.now, uri: "/users/42?token=secret", ip: visitorIP, ua: safari, status: 403, extra: `,"waf":"block:admin","waf_seen":",cn,ru"`}.line())
 	b.Collect()
 
 	records := b.dump(time.Time{})
@@ -205,7 +205,7 @@ func TestCollect_OneRequest(t *testing.T) {
 	want := Record{
 		Ts: b.now, Host: "app.test", Scope: "shop", Name: "web", Method: "GET", Path: "/users/:id",
 		Status: 403, Bytes: 2048, Ms: 12.346, Country: "BR", Browser: "Safari", OS: "iOS", Device: "mobile",
-		IP: visitorIP, WAF: "block", WAFRule: "admin", WAFSeen: "cn",
+		IP: visitorIP, WAF: "block", WAFRule: "admin", WAFSeen: ",cn,ru",
 	}
 
 	if got != want {

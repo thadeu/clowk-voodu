@@ -13,7 +13,7 @@ Telas: https://claude.ai/artifact/8cs12Ff56QvX7G68jzD9QY
 | [M2](m2-privacy-terms.md) `[x]` | Privacy e Terms: LGPD e leis dos EUA | clowk-voodu/docs, clowk-lp | — |
 | [M3](m3-collect-store-api.md) `[x]` | Coleta, país, NDJSON e dump | clowk-voodu | M1 |
 | [M4](m4-analytics-screen.md) `[x]` | Poller, banco e tela Traffic Analytics | voodu-webui | M2, M3 |
-| [M5](m5-configurations.md) `[ ]` | Traffic Configurations | os três do Voodu | M4 |
+| [M5](m5-configurations.md) `[x]` | Traffic Configurations | os três do Voodu | M4 |
 | [M6](m6-waf-engine.md) `[ ]` | Motor do WAF: allow, block, record | os três do Voodu | M5 |
 | [M7](m7-waf-screen.md) `[ ]` | Telas do WAF | voodu-webui | M6 |
 | [M8](m8-rate-limit.md) `[ ]` | Slow down e "Only through Cloudflare" | os três do Voodu | M7 |

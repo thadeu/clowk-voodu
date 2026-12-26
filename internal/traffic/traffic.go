@@ -63,7 +63,7 @@ type Record struct {
 	IP      string `json:"ip,omitempty"`
 
 	// WAF is allow, block, record or slow_down, and WAFRule the rule that
-	// decided. WAFSeen is a rule that only records.
+	// decided. WAFSeen lists the rules that only record, ",id,id".
 	WAF     string `json:"waf,omitempty"`
 	WAFRule string `json:"waf_rule,omitempty"`
 	WAFSeen string `json:"waf_seen,omitempty"`
