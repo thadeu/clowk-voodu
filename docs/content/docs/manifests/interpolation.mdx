@@ -44,9 +44,28 @@ DATABASE_URL=postgres://test ./bin/voodu apply -f voodu -r prod-1
 
 ### Local vs remote apply
 
-When you run `voodu apply -r <remote>`, the CLI still resolves `${VAR}` on **your** machine — your shell env, your bucket fetches. The SSH-forward path keeps shell-only resolution.
+When you run `voodu apply -r <remote>`, the CLI still resolves `${VAR}` on **your** machine — your shell env, and the buckets of that remote, read over SSH.
 
 For HCL: `${VAR}` interpolation runs BEFORE HCL parsing. Server-side refs (`${asset.…}`, `${ref.…}`) are escaped so HCL's template engine sees them as literal text — the controller resolves them later.
+
+### The remote name
+
+`${VOODU_REMOTE_NAME}` holds the name of the remote the command goes to. The CLI sets it before it reads the file, and it is read-only: your shell and the config buckets can not change it.
+
+| Command | Value |
+|---|---|
+| `vd apply -f web -r preview` | `preview` |
+| `vd apply -f web -r prod` | `prod` |
+| `vd apply -f web`, or `-r voodu` | undefined — the `:-default` applies |
+| A deploy from a GitHub push | undefined — the `:-default` applies |
+
+It works in labels too, so one file can hold [two versions of an app on one server](/docs/examples/multi-environment#two-versions-on-one-server).
+
+- `apply`, `diff` and `delete` with `-f` all use it.
+- Without a default, `${VOODU_REMOTE_NAME}` is an error where it is undefined.
+- The remote name can only have letters, numbers, `.`, `_` and `-`.
+- `--prune` is refused when the variable is in the name of a resource and not in its scope: prune would delete the versions of the other remotes.
+- A Procfile app (`.voodu/app.json`) can not use it.
 
 ## `${asset.scope.name.key}` and `${asset.name.key}` — apply-time, controller
 

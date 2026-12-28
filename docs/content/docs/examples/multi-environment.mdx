@@ -107,6 +107,37 @@ deployment "clowk-lp" "web" {
 }
 ```
 
+## Two versions on one server
+
+Two remotes can point to the same server. A remote is only an address, so by itself it does not separate anything: both apply to the same `scope/name`. Put `${VOODU_REMOTE_NAME}` in the labels to separate them:
+
+```hcl title=".voodu/web.voodu"
+deployment "shop" "${VOODU_REMOTE_NAME:-web}" {
+  build {
+    context = "."
+  }
+}
+
+ingress "shop" "${VOODU_REMOTE_NAME:-web}" {
+  host    = "${APP_HOST:-shop.dev}"
+  service = "${VOODU_REMOTE_NAME:-web}"
+  port    = 3000
+}
+```
+
+```bash
+vd remote add voodu   ubuntu@shop.example.com
+vd remote add preview ubuntu@shop.example.com
+
+# Each version has its own config bucket
+vd config shop/preview set APP_HOST=preview.shop.dev -r preview
+
+vd apply -f web -r preview   # shop/preview, at preview.shop.dev
+vd apply -f web              # shop/web, at shop.dev
+```
+
+Change every label of the file, and every `service` that points to one of them. If you forget the host of the second version, the server refuses the apply, because the host is already in use.
+
 ## File extensions
 
 `.voodu` parses as HCL, identical to `.hcl`. `.vdu` and `.vd` are shorter aliases. Pick whichever reads best in your editor and file tree. The example uses `.voodu` to signal "this is the canonical deploy manifest".

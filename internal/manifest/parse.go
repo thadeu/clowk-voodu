@@ -50,6 +50,13 @@ func ParseFile(path string, vars map[string]string) ([]controller.Manifest, erro
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 
+	return ParseSource(path, raw, vars)
+}
+
+// ParseSource is ParseFile for a caller that already holds the bytes, as the
+// CLI does after ExpandRemoteName. path still picks the format and names the
+// file in errors.
+func ParseSource(path string, raw []byte, vars map[string]string) ([]controller.Manifest, error) {
 	format, err := formatFromExt(path)
 	if err != nil {
 		return nil, err

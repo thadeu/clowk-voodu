@@ -92,6 +92,7 @@ type applyFlags struct {
 	prune            bool   // delete only: also wipe config + on-disk app/volume dirs
 	app              string // apply only: Procfile mode scope (default: random 3-char id)
 	eject            bool   // apply only: scaffold an HCL .voodu from a Procfile instead of applying
+	remoteName       string // not a flag: ${VOODU_REMOTE_NAME}, set by the SSH forwarder; empty on the default remote and on a local apply
 }
 
 func newApplyCmd() *cobra.Command {
@@ -116,6 +117,12 @@ a public port.
 
 ${VAR} in the file body is interpolated from the current process
 environment before parsing. Use ${VAR:-default} to fall back.
+
+${VOODU_REMOTE_NAME} is read-only and holds the name given to -r. It is
+undefined on the default remote, so one file can hold two versions of an
+app on one server: deployment "shop" "${VOODU_REMOTE_NAME:-web}" is
+shop/preview with -r preview, and shop/web without -r. --prune is
+refused for such a file, because the versions share one scope.
 
 By default, apply is upsert-only: existing resources not declared
 in this apply are LEFT ALONE. To clean up siblings in the same
@@ -1405,7 +1412,7 @@ func loadManifests(fetch bucketFetcher, f applyFlags) ([]controller.Manifest, er
 	var out []controller.Manifest
 
 	for _, path := range f.files {
-		mans, err := loadOne(fetch, path, f.format, shellEnv, cache)
+		mans, err := loadOne(fetch, f, path, shellEnv, cache)
 		if err != nil {
 			return nil, err
 		}
@@ -1416,9 +1423,9 @@ func loadManifests(fetch bucketFetcher, f applyFlags) ([]controller.Manifest, er
 	return out, nil
 }
 
-func loadOne(fetch bucketFetcher, path, stdinFormat string, shellEnv map[string]string, cache *bucketCache) ([]controller.Manifest, error) {
+func loadOne(fetch bucketFetcher, f applyFlags, path string, shellEnv map[string]string, cache *bucketCache) ([]controller.Manifest, error) {
 	if path == "-" {
-		if stdinFormat == "" {
+		if f.format == "" {
 			return nil, fmt.Errorf("-f -: --format hcl is required for stdin")
 		}
 
@@ -1427,12 +1434,21 @@ func loadOne(fetch bucketFetcher, path, stdinFormat string, shellEnv map[string]
 			return nil, fmt.Errorf("read stdin: %w", err)
 		}
 
+		// JSON is what the client already parsed: nothing is left to fill.
+		if manifest.Format(f.format) != manifest.FormatJSON {
+			raw, err = resolveRemoteName(f, "<stdin>", raw)
+
+			if err != nil {
+				return nil, err
+			}
+		}
+
 		env, err := enrichEnvFor(fetch, "<stdin>", raw, shellEnv, cache)
 		if err != nil {
 			return nil, err
 		}
 
-		mans, err := manifest.ParseReader(bytes.NewReader(raw), manifest.Format(stdinFormat), env)
+		mans, err := manifest.ParseReader(bytes.NewReader(raw), manifest.Format(f.format), env)
 		if err != nil {
 			return nil, err
 		}
@@ -1458,7 +1474,7 @@ func loadOne(fetch bucketFetcher, path, stdinFormat string, shellEnv map[string]
 		// "prod/shared", another "prod/worker-creds"; we don't want
 		// to globally union them across the whole dir). The cache
 		// dedup across files in the same apply session anyway.
-		mans, err := loadDir(fetch, resolved, shellEnv, cache)
+		mans, err := loadDir(fetch, f, resolved, shellEnv, cache)
 		if err != nil {
 			return nil, err
 		}
@@ -1471,12 +1487,18 @@ func loadOne(fetch bucketFetcher, path, stdinFormat string, shellEnv map[string]
 		return nil, fmt.Errorf("read %s: %w", resolved, err)
 	}
 
+	raw, err = resolveRemoteName(f, resolved, raw)
+
+	if err != nil {
+		return nil, err
+	}
+
 	env, err := enrichEnvFor(fetch, resolved, raw, shellEnv, cache)
 	if err != nil {
 		return nil, err
 	}
 
-	mans, err := manifest.ParseFile(resolved, env)
+	mans, err := manifest.ParseSource(resolved, raw, env)
 	if err != nil {
 		return nil, err
 	}

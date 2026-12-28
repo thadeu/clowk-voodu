@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"strconv"
 	"strings"
 
 	"go.voodu.clowk.in/internal/controller"
@@ -102,12 +104,19 @@ func rewriteForStdinStream(info *remote.Info, identity string, args []string) (s
 		}
 	}
 
+	flags := applyFlags{
+		files:      paths,
+		format:     formatSet,
+		remoteName: manifestRemoteName(info),
+		applyPrune: cmdName != "delete" && hasPruneFlag(rest),
+	}
+
 	if allStdin {
-		return streamResult{args: args}, nil
+		return forwardPipedManifest(args, cmdName, flags)
 	}
 
 	if formatSet == "" {
-		formatSet = "hcl"
+		flags.format = "hcl"
 	}
 
 	// The SSH-forward path runs before cobra parses args (it's the
@@ -118,7 +127,7 @@ func rewriteForStdinStream(info *remote.Info, identity string, args []string) (s
 	// layered into the `${VAR}` interpolation context here on the dev
 	// machine — operator shell still wins on collision. nil info (no
 	// remote) yields a nil fetcher, i.e. shell-only interpolation.
-	mans, err := loadManifests(sshBucketFetcher(info, identity), applyFlags{files: paths, format: formatSet})
+	mans, err := loadManifests(sshBucketFetcher(info, identity), flags)
 	if err != nil {
 		return streamResult{}, err
 	}
@@ -143,6 +152,64 @@ func rewriteForStdinStream(info *remote.Info, identity string, args []string) (s
 	}
 
 	return result, nil
+}
+
+// manifestRemoteName is the value of ${VOODU_REMOTE_NAME} for a command that
+// goes to info. The default remote counts as "no name", also when the
+// operator types it (`-r voodu`): both spellings are the same destination.
+func manifestRemoteName(info *remote.Info) string {
+	if info == nil || info.RemoteName == remote.DefaultRemote {
+		return ""
+	}
+
+	return info.RemoteName
+}
+
+// hasPruneFlag reads --prune off an argv that cobra has not parsed yet.
+func hasPruneFlag(args []string) bool {
+	prune := false
+
+	for _, tok := range args {
+		name, value, hasValue := strings.Cut(tok, "=")
+
+		if name != "--prune" {
+			continue
+		}
+
+		on, err := strconv.ParseBool(value)
+
+		prune = !hasValue || (err == nil && on)
+	}
+
+	return prune
+}
+
+// forwardPipedManifest handles `-f -`. The server parses these bytes, and it
+// does not know which remote the command came through: ${VOODU_REMOTE_NAME}
+// would take its default there, and `diff -f - -r preview` would compare with
+// production. So the name is filled here, and the rest goes as it came.
+//
+// Only diff gets that far: apply and delete refuse a piped manifest on a
+// remote (runApplyForwarded, runDeleteForwarded).
+func forwardPipedManifest(args []string, cmdName string, flags applyFlags) (streamResult, error) {
+	// JSON was already parsed by whoever made it.
+	if cmdName != "diff" || manifest.Format(flags.format) == manifest.FormatJSON {
+		return streamResult{args: args}, nil
+	}
+
+	raw, err := io.ReadAll(os.Stdin)
+
+	if err != nil {
+		return streamResult{}, fmt.Errorf("read stdin: %w", err)
+	}
+
+	raw, err = resolveRemoteName(flags, "<stdin>", raw)
+
+	if err != nil {
+		return streamResult{}, err
+	}
+
+	return streamResult{args: args, stdin: bytes.NewReader(raw)}, nil
 }
 
 // extractBuildModeDeploys returns one entry per build-capable manifest

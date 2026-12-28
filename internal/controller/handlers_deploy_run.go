@@ -432,6 +432,18 @@ func (a *API) applyFromRepo(
 		return nil, nil, err
 	}
 
+	// A push comes through no remote, so ${VOODU_REMOTE_NAME} takes its default
+	// here. Before manifestVars: the labels it can be in name the buckets.
+	if formatFor(spec.Apply.File) == "hcl" {
+		raw, err = manifestrefs.ExpandRemoteName(raw, "")
+
+		if err != nil {
+			writeErr(w, http.StatusUnprocessableEntity, fmt.Errorf("%s: %w", spec.Apply.File, err))
+
+			return nil, nil, err
+		}
+	}
+
 	vars, err := a.manifestVars(r.Context(), trigger, spec.Apply.File, raw)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, fmt.Errorf("%s: %w", spec.Apply.File, err))

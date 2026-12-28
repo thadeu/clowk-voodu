@@ -1106,3 +1106,51 @@ func TestDeployRunSkipsTheReleaseWhenNothingChanged(t *testing.T) {
 		t.Fatalf("a changed spec should release: %d %s (verb=%q)", resp.StatusCode, body, restarter.gotVerb)
 	}
 }
+
+// A push comes through no remote: the manifest takes its default, and the
+// bucket of the resource with that default name is the one that is read.
+func TestDeployRunTakesTheDefaultOfTheRemoteName(t *testing.T) {
+	files := repoFiles()
+	files["voodu.hcl"] = `deployment "runa" "${VOODU_REMOTE_NAME:-web}" { image = "${IMG}" }`
+
+	api, ts := newRunAPI(t, files, true, nil)
+
+	if err := api.Store.SetConfig(t.Context(), "runa", "web", map[string]string{"IMG": "x:1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotRaw, gotImage string
+
+	api.ParseManifests = func(r io.Reader, _ string, vars map[string]string) ([]Manifest, error) {
+		raw, err := io.ReadAll(r)
+
+		gotRaw, gotImage = string(raw), vars["IMG"]
+
+		return []Manifest{{Kind: KindDeployment, Scope: "runa", Name: "web", Spec: json.RawMessage(`{"image":"x:1"}`)}}, err
+	}
+
+	if resp, body := postRun(t, ts, `{"sha":"`+testSHA+`"}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("%d %s", resp.StatusCode, body)
+	}
+
+	if !strings.Contains(gotRaw, `deployment "runa" "web"`) {
+		t.Errorf("the parser got %q", gotRaw)
+	}
+
+	if gotImage != "x:1" {
+		t.Errorf("IMG = %q, want the value of the runa/web bucket", gotImage)
+	}
+}
+
+func TestDeployRunRefusesARemoteNameWithoutADefault(t *testing.T) {
+	files := repoFiles()
+	files["voodu.hcl"] = `deployment "runa" "${VOODU_REMOTE_NAME}" { image = "x:1" }`
+
+	_, ts := newRunAPI(t, files, true, nil)
+
+	resp, body := postRun(t, ts, `{"sha":"`+testSHA+`"}`)
+
+	if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(body, "VOODU_REMOTE_NAME") {
+		t.Fatalf("%d %s", resp.StatusCode, body)
+	}
+}

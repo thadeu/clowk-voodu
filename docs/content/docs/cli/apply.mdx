@@ -122,7 +122,9 @@ deployment "prod" "api" {
 }
 ```
 
-Caveat: bucket-fed interpolation is **local-apply only**. With `-r <remote>` the SSH-forward path keeps shell-only.
+With `-r <remote>`, the CLI reads the buckets from that remote over SSH.
+
+`${VOODU_REMOTE_NAME}` is a special, read-only variable: the name you gave to `-r`. See [the remote name](/docs/manifests/interpolation#the-remote-name).
 
 ## Output
 

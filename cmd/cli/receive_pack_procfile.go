@@ -18,6 +18,7 @@ import (
 	"go.voodu.clowk.in/internal/controller"
 	"go.voodu.clowk.in/internal/deploy"
 	"go.voodu.clowk.in/internal/manifest"
+	"go.voodu.clowk.in/internal/manifestrefs"
 	"go.voodu.clowk.in/internal/procfile"
 	"go.voodu.clowk.in/internal/progress"
 )
@@ -84,6 +85,12 @@ func runProcfileReceive(cmd *cobra.Command, scope string, src io.Reader, force b
 	opts := procfile.Options{Scope: scope}
 
 	if appRaw, aerr := readFileFromTar(tmpPath, filepath.Join(".voodu", "app.json")); aerr == nil {
+		// This runs on the server, which does not know the remote. Refuse, so
+		// a `-r preview` never takes the default, which is production.
+		if manifestrefs.UsesRemoteName(appRaw) {
+			return fmt.Errorf("app.json can not use ${%s}: a Procfile app gets its scope from --app. Use a .voodu manifest instead", manifestrefs.RemoteNameVar)
+		}
+
 		// Interpolate ${VAR} from the scope's config bucket so ONE
 		// app.json serves multiple stages: `vd config <scope> set
 		// API_HOST=staging…` on the staging server vs `…=api…` on prod

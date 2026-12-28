@@ -341,6 +341,27 @@ func enrichEnv(fetch bucketFetcher, filename string, raw []byte, shellEnv map[st
 	return mergeBucketEnv(allRefs, buckets, shellEnv), nil
 }
 
+// resolveRemoteName fills ${VOODU_REMOTE_NAME} in one manifest source. Every
+// source goes through it before its buckets are looked up or it is parsed.
+//
+// --prune is refused when the remotes share a scope: prune deletes what this
+// apply does not declare in the scope, and each remote declares only its own
+// resources, so one remote would delete the other's.
+func resolveRemoteName(f applyFlags, filename string, raw []byte) ([]byte, error) {
+	if f.applyPrune && manifestrefs.RemotesShareScope(filename, raw) {
+		return nil, fmt.Errorf("%s: --prune is not safe here: ${%s} is in the name of a resource and not in its scope, so prune would delete the resources of the other remotes. Delete what you do not need with `vd delete <scope>/<name>`",
+			filename, manifestrefs.RemoteNameVar)
+	}
+
+	expanded, err := manifestrefs.ExpandRemoteName(raw, f.remoteName)
+
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", filename, err)
+	}
+
+	return expanded, nil
+}
+
 // loadDir walks `root` collecting every manifest-shaped file
 // (.hcl/.voodu/.vdu/.vd/.yml/.yaml) and parses each one with its
 // own env_from enrichment. The cache passed in is shared across
@@ -351,7 +372,7 @@ func enrichEnv(fetch bucketFetcher, filename string, raw []byte, shellEnv map[st
 // Mirrors manifest.ParseDir's walk shape but doesn't reach for
 // that function directly — we need to interpose enrichEnvFor
 // per file, which ParseDir's signature can't accept.
-func loadDir(fetch bucketFetcher, root string, shellEnv map[string]string, cache *bucketCache) ([]controller.Manifest, error) {
+func loadDir(fetch bucketFetcher, f applyFlags, root string, shellEnv map[string]string, cache *bucketCache) ([]controller.Manifest, error) {
 	var files []string
 
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
@@ -377,18 +398,24 @@ func loadDir(fetch bucketFetcher, root string, shellEnv map[string]string, cache
 
 	var out []controller.Manifest
 
-	for _, f := range files {
-		raw, rerr := os.ReadFile(f)
+	for _, file := range files {
+		raw, rerr := os.ReadFile(file)
 		if rerr != nil {
-			return nil, fmt.Errorf("read %s: %w", f, rerr)
+			return nil, fmt.Errorf("read %s: %w", file, rerr)
 		}
 
-		env, eerr := enrichEnvFor(fetch, f, raw, shellEnv, cache)
+		raw, rerr = resolveRemoteName(f, file, raw)
+
+		if rerr != nil {
+			return nil, rerr
+		}
+
+		env, eerr := enrichEnvFor(fetch, file, raw, shellEnv, cache)
 		if eerr != nil {
 			return nil, eerr
 		}
 
-		mans, perr := manifest.ParseFile(f, env)
+		mans, perr := manifest.ParseSource(file, raw, env)
 		if perr != nil {
 			return nil, perr
 		}
