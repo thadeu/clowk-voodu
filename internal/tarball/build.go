@@ -103,13 +103,12 @@ func Stream(w io.Writer, srcDir string, opts Options) (int64, error) {
 	// for monorepos where node_modules/ is excluded.
 	hasExclusions := matcher.Exclusions()
 
+	// Closed only after a complete walk, never in a defer: Close writes the
+	// tar and gzip footers, and with them a stream cut short by an error
+	// (MaxSize, an unreadable file) would unpack on the server as a whole
+	// one — and fail there with "custom Dockerfile not found".
 	gz := gzip.NewWriter(w)
-
-	defer gz.Close()
-
 	tw := tar.NewWriter(gz)
-
-	defer tw.Close()
 
 	var (
 		written   int64
@@ -215,9 +214,16 @@ func Stream(w io.Writer, srcDir string, opts Options) (int64, error) {
 		return written, err
 	}
 
+	if err := tw.Close(); err != nil {
+		return written, fmt.Errorf("close tar: %w", err)
+	}
+
+	if err := gz.Close(); err != nil {
+		return written, fmt.Errorf("close gzip: %w", err)
+	}
+
 	logProgress(opts.Progress, "-----> tarball: %d files, %s uncompressed", filesSent, humanBytes(written))
 
-	// Closing in defers above ensures the gzip footer is written.
 	return written, nil
 }
 

@@ -261,6 +261,31 @@ func TestStreamMaxSizeEnforced(t *testing.T) {
 	}
 }
 
+// A stream cut short must not unpack as a whole one: the server would build
+// a release with files missing.
+func TestStreamCutShortDoesNotUnpack(t *testing.T) {
+	src := t.TempDir()
+
+	writeFile(t, src, "a.bin", bytes.Repeat([]byte("x"), 10*1024), 0644)
+	writeFile(t, src, "web/Dockerfile", []byte("FROM alpine\n"), 0644)
+
+	var buf bytes.Buffer
+
+	if _, err := Stream(&buf, src, Options{MaxSize: 512}); err == nil {
+		t.Fatal("expected MaxSize to error, got nil")
+	}
+
+	gz, err := gzip.NewReader(&buf)
+
+	if err != nil {
+		return
+	}
+
+	if _, err := io.Copy(io.Discard, gz); err == nil {
+		t.Fatal("the cut stream reads as a complete gzip")
+	}
+}
+
 func TestStreamFallsBackToGitignoreWhenDockerignoreMissing(t *testing.T) {
 	src := t.TempDir()
 
