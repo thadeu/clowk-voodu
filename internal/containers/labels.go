@@ -148,15 +148,27 @@ type Identity struct {
 }
 
 // NewReplicaID returns a 4-char hex string for use as a container
-// suffix. 16 bits of entropy is plenty: uniqueness only matters
-// among the active replicas of a single deployment (typically <10).
+// suffix. ~55k values is plenty: uniqueness only matters among the
+// active replicas of a single deployment (typically <10).
 // The opacity is a feature — visually signals "interchangeable, not
 // a slot number".
+//
+// It always has a letter. The ingress health check sends the container
+// name as the Host header, and a host whose last label is only digits
+// ("web.5185") is an invalid IPv4 address in the WHATWG URL standard.
+// An app that parses it (new URL in Bun or Node) fails or answers 400,
+// so the check never passes and the proxy sends no traffic to the pod.
 func NewReplicaID() string {
-	var b [2]byte
-	_, _ = rand.Read(b[:])
+	for {
+		var b [2]byte
+		_, _ = rand.Read(b[:])
 
-	return hex.EncodeToString(b[:])
+		id := hex.EncodeToString(b[:])
+
+		if strings.ContainsAny(id, "abcdef") {
+			return id
+		}
+	}
 }
 
 // OrdinalReplicaID returns the canonical string form of a

@@ -44,6 +44,20 @@ func TestNewReplicaID(t *testing.T) {
 	}
 }
 
+// TestNewReplicaIDHasLetter guards the host "web.5185": its last label
+// is only digits, so an app that parses it as a URL answers 400 to the
+// health check. About 15% of random ids have no letter, so 1000 ids
+// can not pass by luck.
+func TestNewReplicaIDHasLetter(t *testing.T) {
+	for range 1000 {
+		id := NewReplicaID()
+
+		if !strings.ContainsAny(id, "abcdef") {
+			t.Fatalf("replica id %q has no letter", id)
+		}
+	}
+}
+
 // TestNewReplicaIDDifferentEachCall guards that we don't accidentally
 // derive the ID from a clock or counter that gets called too fast.
 // Collisions are possible (16 bits of space) but two consecutive calls
