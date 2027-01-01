@@ -443,3 +443,67 @@ func TestStoreReplicasApplier_MissingManifestSilent(t *testing.T) {
 		t.Errorf("expected nil error on missing manifest, got %v", err)
 	}
 }
+
+// Each of these reads looks like "scale" but does not say how busy the
+// fleet is now, so the scaler has to hold.
+func TestAutoscaler_HoldsWithoutAGoodRead(t *testing.T) {
+	pods := makeReplicaPods("prod", "api", 3)
+
+	pending := makeUniformStats(pods, 0)
+
+	for name, s := range pending {
+		s.CPUPending = true
+		pending[name] = s
+	}
+
+	missing := makeUniformStats(pods, 90)
+	delete(missing, pods[0].Name)
+
+	cases := map[string]struct {
+		stats map[string]docker.ContainerStats
+		age   time.Duration
+	}{
+		"the CPU is not known yet":     {stats: pending},
+		"a replica is not in the read": {stats: missing},
+		"the read is old and was busy": {stats: makeUniformStats(pods, 90), age: StatsStaleAfter + time.Second},
+		"the read is old and was idle": {stats: makeUniformStats(pods, 1), age: time.Hour},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			store := newMemStore()
+			putDeploymentWithAutoscale(t, store, "prod", "api", 1, 10, 70)
+
+			if name == "a replica is not in the read" {
+				putDeploymentWithAutoscale(t, store, "prod", "api", 3, 10, 70)
+			}
+
+			as, applier := newTestAutoscaler(store, pods, c.stats)
+
+			if _, err := as.Stats.RefreshSnapshot(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+
+			snap := as.Stats.snapshot.Load()
+			as.Stats.snapshot.Store(&statsSnapshot{Pods: snap.Pods, Ts: snap.Ts.Add(-c.age)})
+
+			as.evaluate(context.Background())
+
+			if calls := applier.Calls(); len(calls) != 0 {
+				t.Errorf("want no scale, got %+v", calls)
+			}
+		})
+	}
+}
+
+// A new replica without a CPU does not pull the mean of the others down.
+func TestAutoscaler_APendingReplicaDoesNotCount(t *testing.T) {
+	mean, known := meanCPUPercent([]PodStats{
+		{Usage: UsageStats{CPUPercent: 90}},
+		{Usage: UsageStats{CPUPending: true}},
+	})
+
+	if !known || mean != 90 {
+		t.Errorf("mean=%v known=%v, want 90", mean, known)
+	}
+}

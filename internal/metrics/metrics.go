@@ -87,9 +87,11 @@ type PodSample struct {
 	Name      string    `json:"name"`
 	ReplicaID string    `json:"replica_id,omitempty"`
 
-	CPUPercent       float64 `json:"cpu_percent"`
-	MemUsageBytes    uint64  `json:"mem_usage_bytes"`
-	MemLimitBytes    uint64  `json:"mem_limit_bytes,omitempty"`
+	// Nil on the first read of a container, when it is not known yet. The
+	// field is then absent, and a chart skips the point: a 0 would be false.
+	CPUPercent    *float64 `json:"cpu_percent,omitempty"`
+	MemUsageBytes uint64   `json:"mem_usage_bytes"`
+	MemLimitBytes uint64   `json:"mem_limit_bytes,omitempty"`
 
 	NetRxBytes uint64 `json:"net_rx_bytes,omitempty"`
 	NetTxBytes uint64 `json:"net_tx_bytes,omitempty"`

@@ -94,8 +94,8 @@ func TestWriter_RoundTripPodSampleWithFilter(t *testing.T) {
 	now := time.Date(2026, 5, 24, 12, 0, 0, 0, time.UTC)
 
 	for _, p := range []PodSample{
-		{Ts: now, Container: "voodu-x-web.a", Kind: "deployment", Scope: "x", Name: "web", CPUPercent: 10.0},
-		{Ts: now, Container: "voodu-y-web.b", Kind: "deployment", Scope: "y", Name: "web", CPUPercent: 99.9},
+		{Ts: now, Container: "voodu-x-web.a", Kind: "deployment", Scope: "x", Name: "web", CPUPercent: percent(10)},
+		{Ts: now, Container: "voodu-y-web.b", Kind: "deployment", Scope: "y", Name: "web", CPUPercent: percent(99.9)},
 	} {
 		if err := w.WritePod(p); err != nil {
 			t.Fatal(err)
@@ -674,5 +674,83 @@ func mustWriteFile(t *testing.T, dir, name, content string) {
 
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(content+"\n"), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func percent(v float64) *float64 { return &v }
+
+// TestPodSample_KeepsTheFieldsOfTheConsole pins the names that the WebUI
+// reads from /metrics/dump to draw its charts and to run its alerts.
+func TestPodSample_KeepsTheFieldsOfTheConsole(t *testing.T) {
+	delta := uint64(1)
+
+	raw, err := json.Marshal(PodSample{
+		Ts: time.Now(), Source: SourcePod, Container: "a-web.1", Kind: "deployment", Scope: "a", Name: "web", ReplicaID: "1",
+		CPUPercent: percent(0), MemUsageBytes: 1, MemLimitBytes: 1,
+		NetRxBytes: 1, NetTxBytes: 1, NetRxDeltaBytes: &delta, NetTxDeltaBytes: &delta,
+		BlockReadBytes: 1, BlockWriteBytes: 1, BlockReadDeltaBytes: &delta, BlockWriteDeltaBytes: &delta,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got map[string]any
+
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{
+		"ts", "source", "container", "kind", "scope", "name", "replica_id",
+		"cpu_percent", "mem_usage_bytes", "mem_limit_bytes",
+		"net_rx_bytes", "net_tx_bytes", "net_rx_delta_bytes", "net_tx_delta_bytes",
+		"block_read_bytes", "block_write_bytes", "block_read_delta_bytes", "block_write_delta_bytes",
+	}
+
+	for _, key := range want {
+		if _, ok := got[key]; !ok {
+			t.Errorf("the field %q is gone: %s", key, raw)
+		}
+	}
+
+	if len(got) != len(want) {
+		t.Errorf("%d fields, want %d: %s", len(got), len(want), raw)
+	}
+}
+
+type onePod struct{ pod PodRuntime }
+
+func (p *onePod) Collect(context.Context) ([]PodRuntime, error) { return []PodRuntime{p.pod}, nil }
+
+// TestSampler_LeavesOutACPUThatIsNotKnown: an idle pod writes a real 0,
+// and a pod read only once writes no CPU, so that a chart has no false 0.
+func TestSampler_LeavesOutACPUThatIsNotKnown(t *testing.T) {
+	w, dir := newTestWriter(t)
+	now := time.Date(2026, 5, 24, 12, 0, 0, 0, time.UTC)
+
+	source := &onePod{pod: PodRuntime{Container: "a-web.1", Kind: "deployment", Name: "web", CPUPending: true, MemUsageBytes: 7}}
+	sampler := &Sampler{Pods: source, Writer: w}
+
+	sampler.samplePods(context.Background(), now, 0)
+
+	source.pod.CPUPending = false
+	sampler.samplePods(context.Background(), now.Add(time.Minute), 1)
+
+	_ = w.Close()
+
+	for metric, points := range map[string]int{"cpu_percent": 1, "mem_usage_bytes": 2} {
+		res, err := Query(QueryOpts{
+			Dir: dir, Source: SourcePod, Metric: metric,
+			Start: now.Add(-time.Minute), End: now.Add(5 * time.Minute), Interval: 15 * time.Second,
+		})
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(res.Series) != points {
+			t.Errorf("%s has %d points, want %d: %+v", metric, len(res.Series), points, res.Series)
+		}
 	}
 }

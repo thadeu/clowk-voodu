@@ -2071,6 +2071,11 @@ func (a *API) handlePodReady(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// statsAgeHeader carries the age in seconds of the snapshot that /stats
+// answers with. An age, and not a time, so the clock of the client does
+// not matter.
+const statsAgeHeader = "X-Voodu-Snapshot-Age"
+
 // handleStats returns runtime CPU/memory usage joined with the
 // manifest's configured limits for every matching running pod.
 //
@@ -2099,35 +2104,15 @@ func (a *API) handleStats(w http.ResponseWriter, r *http.Request) {
 		Orphans: q.Get("orphans") == "true" || q.Get("orphans") == "1",
 	}
 
-	// Try the in-memory snapshot first (refreshed every ~15s by the
-	// metrics sampler). Avoids a fresh `docker stats` shellout on
-	// every /stats request — which the WebUI was hammering. Fall
-	// back to a live Collect only when the snapshot hasn't been
-	// populated yet (first-boot, before the sampler has ticked).
-	var (
-		pods        []PodStats
-		sampledAt   time.Time
-		fromSnap    bool
-		snapshotAge time.Duration
-	)
+	pods, sampledAt, fromSnap, err := a.Stats.Read(r.Context(), filter)
 
-	if rows, ts, ok := a.Stats.SnapshotPods(filter); ok {
-		pods = rows
-		sampledAt = ts
-		fromSnap = true
-		snapshotAge = time.Since(ts)
-	} else {
-		live, err := a.Stats.Collect(r.Context(), filter)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
-
-		pods = live
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
 	}
 
 	if fromSnap {
-		w.Header().Set("X-Voodu-Snapshot-Age", strconv.FormatFloat(snapshotAge.Seconds(), 'f', 1, 64))
+		w.Header().Set(statsAgeHeader, strconv.FormatFloat(time.Since(sampledAt).Seconds(), 'f', 1, 64))
 	}
 
 	data := map[string]any{

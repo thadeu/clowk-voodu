@@ -222,17 +222,15 @@ func (a *Autoscaler) evaluateOne(ctx context.Context, scope, name string, spec d
 		Name:  name,
 	}
 
-	stats, _, ok := a.Stats.SnapshotPods(filter)
-	if !ok {
-		// Sampler hasn't ticked yet (first-boot warmup). Fall back
-		// to a live call so the autoscaler doesn't sit idle until
-		// the first snapshot lands.
-		live, err := a.Stats.Collect(ctx, filter)
-		if err != nil {
-			return fmt.Errorf("collect stats: %w", err)
-		}
+	stats, sampledAt, _, err := a.Stats.Read(ctx, filter)
 
-		stats = live
+	if err != nil {
+		return fmt.Errorf("collect stats: %w", err)
+	}
+
+	// An old read says how busy the pods were, not how busy they are.
+	if time.Since(sampledAt) > StatsStaleAfter {
+		return nil
 	}
 
 	if len(stats) == 0 {
@@ -242,7 +240,18 @@ func (a *Autoscaler) evaluateOne(ctx context.Context, scope, name string, spec d
 		return nil
 	}
 
-	mean := meanCPUPercent(stats)
+	// A replica that is not in the read makes the count too low, and then
+	// "one more" can mean one less. Wait for a read with all of them.
+	if len(stats) < stats[0].DesiredReplicas {
+		return nil
+	}
+
+	mean, known := meanCPUPercent(stats)
+
+	if !known {
+		return nil
+	}
+
 	current := len(stats)
 
 	target := float64(as.CPUTarget)
@@ -339,11 +348,10 @@ func autoscalerKey(scope, name string) string {
 // If ALL rows are zero (a genuinely idle deployment), the mean is
 // zero, which is the correct signal: the scaler will hold or scale
 // down depending on the band.
-func meanCPUPercent(stats []PodStats) float64 {
-	if len(stats) == 0 {
-		return 0
-	}
-
+//
+// Rows whose CPU is pending do not count. known is false when no row has
+// a CPU yet, and the scaler holds.
+func meanCPUPercent(stats []PodStats) (mean float64, known bool) {
 	hasNonZero := false
 
 	for _, s := range stats {
@@ -357,6 +365,10 @@ func meanCPUPercent(stats []PodStats) float64 {
 	count := 0
 
 	for _, s := range stats {
+		if s.Usage.CPUPending {
+			continue
+		}
+
 		if hasNonZero && s.Usage.CPUPercent == 0 {
 			continue
 		}
@@ -366,10 +378,10 @@ func meanCPUPercent(stats []PodStats) float64 {
 	}
 
 	if count == 0 {
-		return 0
+		return 0, false
 	}
 
-	return sum / float64(count)
+	return sum / float64(count), true
 }
 
 // parseDurationDefault wraps time.ParseDuration with a fallback to

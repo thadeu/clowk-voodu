@@ -75,6 +75,7 @@ func (a *statsCollectorAdapter) Collect(ctx context.Context) ([]metrics.PodRunti
 			Name:            r.Identity.Name,
 			ReplicaID:       r.Identity.ReplicaID,
 			CPUPercent:      r.Usage.CPUPercent,
+			CPUPending:      r.Usage.CPUPending,
 			MemUsageBytes:   r.Usage.MemoryUsageBytes,
 			MemLimitBytes:   r.Usage.MemoryLimitBytes,
 			NetRxBytes:      r.Usage.NetRxBytes,

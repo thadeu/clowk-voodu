@@ -343,7 +343,7 @@ func (s *Server) Start(ctx context.Context) error {
 		// join.
 		Stats: &StatsCollector{
 			Pods:  DockerPodsLister{},
-			Stats: docker.DockerStatsClient{},
+			Stats: &docker.DockerStatsClient{},
 			Store: store,
 		},
 

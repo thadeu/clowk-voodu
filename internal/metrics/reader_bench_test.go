@@ -24,7 +24,7 @@ func dayFile(b *testing.B) (string, time.Time) {
 	for ts := start; ts.Before(end); ts = ts.Add(15 * time.Second) {
 		for p := range 20 {
 			name := fmt.Sprintf("pod-%02d", p)
-			sample := PodSample{Ts: ts, Container: "voodu-ndb-" + name + ".0", Kind: "statefulset", Scope: "ndb", Name: name, CPUPercent: 1.5, MemUsageBytes: 1 << 20, MemLimitBytes: 1 << 28}
+			sample := PodSample{Ts: ts, Container: "voodu-ndb-" + name + ".0", Kind: "statefulset", Scope: "ndb", Name: name, CPUPercent: percent(1.5), MemUsageBytes: 1 << 20, MemLimitBytes: 1 << 28}
 
 			if err := w.WritePod(sample); err != nil {
 				b.Fatal(err)

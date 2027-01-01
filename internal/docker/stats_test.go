@@ -10,9 +10,12 @@
 package docker
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 )
 
@@ -24,18 +27,6 @@ func TestConvertStats_HappyPath(t *testing.T) {
 		ID:   "abc123def456ghi789", // long ID — should be truncated to 12
 		Name: "/fsw-rabbitmq.0",    // leading slash — should be stripped
 		Read: time.Now(),
-
-		// CPU%: cpuDelta=1e8, systemDelta=1e9, onlineCPUs=4
-		//   = (1e8 / 1e9) × 4 × 100 = 40.0%
-		CPUStats: container.CPUStats{
-			CPUUsage:    container.CPUUsage{TotalUsage: 2_000_000_000},
-			SystemUsage: 10_000_000_000,
-			OnlineCPUs:  4,
-		},
-		PreCPUStats: container.CPUStats{
-			CPUUsage:    container.CPUUsage{TotalUsage: 1_900_000_000},
-			SystemUsage: 9_000_000_000,
-		},
 
 		MemoryStats: container.MemoryStats{
 			Usage: 200 * 1024 * 1024,  // 200 MiB
@@ -69,10 +60,6 @@ func TestConvertStats_HappyPath(t *testing.T) {
 
 	if got.ID != "abc123def456" {
 		t.Errorf("ID = %q, want abc123def456 (truncated to 12 chars)", got.ID)
-	}
-
-	if got.CPUPercent != 40.0 {
-		t.Errorf("CPUPercent = %v, want 40.0", got.CPUPercent)
 	}
 
 	// MemUsage: 200 MiB raw - 50 MiB cache = 150 MiB
@@ -123,25 +110,6 @@ func TestConvertStats_NameFallback(t *testing.T) {
 	}
 }
 
-// TestConvertStats_ZeroSystemDelta — when the pre-sample is missing
-// (IncludePreviousSample=false), CPU% should be 0 instead of NaN or
-// panic on division-by-zero.
-func TestConvertStats_ZeroSystemDelta(t *testing.T) {
-	raw := container.StatsResponse{
-		CPUStats: container.CPUStats{
-			CPUUsage:    container.CPUUsage{TotalUsage: 1_000_000_000},
-			SystemUsage: 0, // no previous sample collected
-			OnlineCPUs:  4,
-		},
-		// PreCPUStats zero
-	}
-	got := convertStats(raw, "test")
-
-	if got.CPUPercent != 0 {
-		t.Errorf("CPUPercent = %v, want 0 when systemDelta is 0", got.CPUPercent)
-	}
-}
-
 // TestConvertStats_Cgroupv2PageCache — cgroup v2 uses "file" instead
 // of "cache" in MemoryStats.Stats. convertStats should subtract either.
 func TestConvertStats_Cgroupv2PageCache(t *testing.T) {
@@ -175,5 +143,154 @@ func TestSubSat(t *testing.T) {
 
 	if got := subSat(0, 100); got != 0 {
 		t.Errorf("subSat(0, 100) = %d, want 0", got)
+	}
+}
+
+// fakeDaemon answers with the counters that the test sets, and moves the
+// clock by hand.
+type fakeDaemon struct {
+	at       time.Time
+	counters map[string]container.StatsResponse
+	errs     map[string]error
+}
+
+func (d *fakeDaemon) client() *DockerStatsClient {
+	return &DockerStatsClient{
+		now: func() time.Time { return d.at },
+		read: func(_ context.Context, name string) (container.StatsResponse, error) {
+			return d.counters[name], d.errs[name]
+		},
+	}
+}
+
+func counters(id string, cpu, system uint64) container.StatsResponse {
+	return container.StatsResponse{
+		ID: id,
+		CPUStats: container.CPUStats{
+			CPUUsage:    container.CPUUsage{TotalUsage: cpu},
+			SystemUsage: system,
+			OnlineCPUs:  4,
+		},
+	}
+}
+
+func readOnly(t *testing.T, c *DockerStatsClient, name string) ContainerStats {
+	t.Helper()
+
+	got, err := c.ContainerStats([]string{name})
+
+	if err != nil || len(got) != 1 {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+
+	return got[0]
+}
+
+func TestContainerStats_CPUComesFromTheReadBefore(t *testing.T) {
+	daemon := &fakeDaemon{at: time.Now(), counters: map[string]container.StatsResponse{"web": counters("a", 1_000, 10_000)}}
+	c := daemon.client()
+
+	if first := readOnly(t, c, "web"); !first.CPUPending || first.CPUPercent != 0 {
+		t.Errorf("the first read knows a CPU: %+v", first)
+	}
+
+	// (100 / 1000) x 4 CPUs = 40%
+	daemon.at = daemon.at.Add(15 * time.Second)
+	daemon.counters["web"] = counters("a", 1_100, 11_000)
+
+	if second := readOnly(t, c, "web"); second.CPUPending || second.CPUPercent != 40 {
+		t.Errorf("want 40%%, got %+v", second)
+	}
+
+	// Too soon to measure: the last value again, and the base stays.
+	daemon.at = daemon.at.Add(100 * time.Millisecond)
+	daemon.counters["web"] = counters("a", 1_190, 11_100)
+
+	if soon := readOnly(t, c, "web"); soon.CPUPending || soon.CPUPercent != 40 {
+		t.Errorf("want the last value, got %+v", soon)
+	}
+
+	daemon.at = daemon.at.Add(15 * time.Second)
+	daemon.counters["web"] = counters("a", 1_100, 12_000)
+
+	if idle := readOnly(t, c, "web"); idle.CPUPending || idle.CPUPercent != 0 {
+		t.Errorf("an idle container has a real 0, got %+v", idle)
+	}
+}
+
+func TestContainerStats_StartsAgainWithTheCounters(t *testing.T) {
+	cases := map[string]container.StatsResponse{
+		"the same container restarted":     counters("a", 50, 11_000),
+		"a new container of the same name": counters("b", 9_000, 11_000),
+	}
+
+	for name, next := range cases {
+		t.Run(name, func(t *testing.T) {
+			daemon := &fakeDaemon{at: time.Now(), counters: map[string]container.StatsResponse{"pg.0": counters("a", 1_000, 10_000)}}
+			c := daemon.client()
+
+			readOnly(t, c, "pg.0")
+
+			daemon.at = daemon.at.Add(15 * time.Second)
+			daemon.counters["pg.0"] = next
+
+			if got := readOnly(t, c, "pg.0"); !got.CPUPending {
+				t.Errorf("want no CPU yet, got %+v", got)
+			}
+		})
+	}
+}
+
+func TestContainerStats_OneBadContainerLosesOnlyItsRow(t *testing.T) {
+	daemon := &fakeDaemon{
+		counters: map[string]container.StatsResponse{"a": counters("a", 1, 1), "d": counters("d", 1, 1)},
+		errs:     map[string]error{"b": errors.New("it hangs"), "c": cerrdefs.ErrNotFound},
+	}
+
+	got, err := daemon.client().ContainerStats([]string{"a", "b", "c", "d"})
+
+	if err != nil || len(got) != 2 || got[0].Name != "a" || got[1].Name != "d" {
+		t.Errorf("want a and d, got %+v, %v", got, err)
+	}
+}
+
+func TestContainerStats_SaysWhenDockerDoesNotAnswer(t *testing.T) {
+	daemon := &fakeDaemon{errs: map[string]error{"a": errors.New("no daemon"), "gone": cerrdefs.ErrNotFound}}
+	c := daemon.client()
+
+	if _, err := c.ContainerStats([]string{"a"}); err == nil {
+		t.Error("want an error when nothing could be read")
+	}
+
+	if got, err := c.ContainerStats([]string{"gone"}); err != nil || len(got) != 0 {
+		t.Errorf("a container that is gone is no error: %+v, %v", got, err)
+	}
+}
+
+// A hung container has to give up by itself, and leave time for the rest.
+func TestContainerStats_GivesEachContainerALimit(t *testing.T) {
+	c := &DockerStatsClient{read: func(ctx context.Context, _ string) (container.StatsResponse, error) {
+		limit, ok := ctx.Deadline()
+
+		if !ok || time.Until(limit) > containerTimeout {
+			t.Errorf("no limit for the container: %v", limit)
+		}
+
+		return counters("a", 1, 1), nil
+	}}
+
+	readOnly(t, c, "a")
+}
+
+func TestContainerStats_ForgetsContainersThatWentAway(t *testing.T) {
+	daemon := &fakeDaemon{at: time.Now(), counters: map[string]container.StatsResponse{"old": counters("old", 1, 1), "new": counters("new", 1, 1)}}
+	c := daemon.client()
+
+	readOnly(t, c, "old")
+	daemon.at = daemon.at.Add(forgetAfter + time.Second)
+	readOnly(t, c, "new")
+
+	if _, kept := c.last["old"]; kept || len(c.last) != 1 {
+		t.Errorf("want only new, got %v", c.last)
 	}
 }

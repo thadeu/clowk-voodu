@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -87,7 +88,13 @@ type StatsIdentity struct {
 // authoritative source for "what was configured", because it comes
 // from the manifest, not docker's runtime view.
 type UsageStats struct {
-	CPUPercent       float64 `json:"cpu_percent"`
+	// CPUPercent is the average since the read before (about 15s).
+	CPUPercent float64 `json:"cpu_percent"`
+
+	// CPUPending says that CPUPercent is not known yet: the container was
+	// read only once. Without it a new pod looks idle.
+	CPUPending bool `json:"cpu_pending,omitempty"`
+
 	MemoryUsageBytes uint64  `json:"memory_usage_bytes"`
 	MemoryLimitBytes uint64  `json:"memory_limit_bytes"`
 	MemoryPercent    float64 `json:"memory_percent"`
@@ -187,7 +194,23 @@ type StatsCollector struct {
 	// shellout. Atomic pointer so reads are lock-free (the hot path is
 	// HTTP handlers); writes happen on the sampler goroutine.
 	snapshot atomic.Pointer[statsSnapshot]
+
+	// refreshing lets one caller at a time read docker. The others wait
+	// and take the snapshot that it leaves.
+	refreshing sync.Mutex
+
+	// failure is the last read, when it failed. The ones that waited for
+	// it get its error, and do not wait for docker again one by one.
+	failure   error
+	failureAt time.Time
 }
+
+// statsRetryAfter is how long Read answers with the last error.
+const statsRetryAfter = 5 * time.Second
+
+// StatsStaleAfter is the age from which a snapshot does not say how the
+// pods are now: three ticks of the sampler without a good read.
+const StatsStaleAfter = 45 * time.Second
 
 // statsSnapshot is the cached "last sample" record. Pods is the full
 // orphans-included set so SnapshotPods can apply any filter in-memory
@@ -211,7 +234,17 @@ func (c *StatsCollector) RefreshSnapshot(ctx context.Context) ([]PodStats, error
 		return nil, nil
 	}
 
+	c.refreshing.Lock()
+	defer c.refreshing.Unlock()
+
+	return c.refresh(ctx)
+}
+
+// refresh does the read. The caller holds the lock.
+func (c *StatsCollector) refresh(ctx context.Context) ([]PodStats, error) {
 	rows, err := c.Collect(ctx, StatsFilter{Orphans: true})
+	c.failure, c.failureAt = err, time.Now()
+
 	if err != nil {
 		return nil, err
 	}
@@ -224,6 +257,39 @@ func (c *StatsCollector) RefreshSnapshot(ctx context.Context) ([]PodStats, error
 	c.snapshot.Store(snap)
 
 	return rows, nil
+}
+
+// Read is how every consumer gets the stats: from the snapshot, whatever
+// its age, with the time of the read. Only before the first snapshot, in
+// the first moments of the controller, it reads docker, and then once for
+// all the callers that wait. cached is false for the caller that read.
+func (c *StatsCollector) Read(ctx context.Context, filter StatsFilter) (rows []PodStats, sampledAt time.Time, cached bool, err error) {
+	if c == nil {
+		return nil, time.Time{}, false, nil
+	}
+
+	if rows, ts, ok := c.SnapshotPods(filter); ok {
+		return rows, ts, true, nil
+	}
+
+	c.refreshing.Lock()
+	defer c.refreshing.Unlock()
+
+	if rows, ts, ok := c.SnapshotPods(filter); ok {
+		return rows, ts, true, nil
+	}
+
+	if c.failure != nil && time.Since(c.failureAt) < statsRetryAfter {
+		return nil, time.Time{}, false, c.failure
+	}
+
+	if _, err := c.refresh(ctx); err != nil {
+		return nil, time.Time{}, false, err
+	}
+
+	rows, sampledAt, _ = c.SnapshotPods(filter)
+
+	return rows, sampledAt, false, nil
 }
 
 // SnapshotPods returns the cached pod stats filtered in-memory by
@@ -359,6 +425,7 @@ func (c *StatsCollector) Collect(ctx context.Context, filter StatsFilter) ([]Pod
 			ContainerName: p.Name,
 			Usage: UsageStats{
 				CPUPercent:       runtime.CPUPercent,
+				CPUPending:       runtime.CPUPending,
 				MemoryUsageBytes: runtime.MemUsageBytes,
 				MemoryLimitBytes: runtime.MemLimitBytes,
 				MemoryPercent:    runtime.MemPercent,

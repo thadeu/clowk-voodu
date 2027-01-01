@@ -16,6 +16,9 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -613,5 +616,96 @@ func TestStatsCollector_SnapshotIsolation(t *testing.T) {
 	second, _, _ := collector.SnapshotPods(StatsFilter{})
 	if second[0].Usage.CPUPercent == 999 {
 		t.Error("snapshot leaked: mutating returned slice corrupted cache")
+	}
+}
+
+// countingStats counts how many times docker is read, and can fail.
+type countingStats struct {
+	fakeStatsClient
+	reads atomic.Int32
+	err   error
+}
+
+func (c *countingStats) ContainerStats(names []string) ([]docker.ContainerStats, error) {
+	c.reads.Add(1)
+	time.Sleep(20 * time.Millisecond)
+
+	if c.err != nil {
+		return nil, c.err
+	}
+
+	return c.fakeStatsClient.ContainerStats(names)
+}
+
+// Many consoles that open at the start of the controller cost one read.
+func TestStatsCollector_ManyReadersReadDockerOnce(t *testing.T) {
+	pods := makeReplicaPods("x", "web", 2)
+	stats := &countingStats{fakeStatsClient: fakeStatsClient{byName: makeUniformStats(pods, 10)}}
+	collector := &StatsCollector{Pods: &fakePodsLister{pods: pods}, Stats: stats}
+
+	var wg sync.WaitGroup
+
+	for range 20 {
+		wg.Go(func() {
+			rows, at, _, err := collector.Read(context.Background(), StatsFilter{Orphans: true})
+
+			if err != nil || len(rows) != 2 || at.IsZero() {
+				t.Errorf("rows=%d at=%v err=%v", len(rows), at, err)
+			}
+		})
+	}
+
+	wg.Wait()
+
+	if n := stats.reads.Load(); n != 1 {
+		t.Errorf("docker was read %d times, want 1", n)
+	}
+}
+
+// Docker that hangs at the start of the controller: the callers get the
+// error of one read, and do not stand in line for their own.
+func TestStatsCollector_AFailureIsSharedToo(t *testing.T) {
+	pods := makeReplicaPods("x", "web", 1)
+	stats := &countingStats{err: errors.New("no daemon")}
+	collector := &StatsCollector{Pods: &fakePodsLister{pods: pods}, Stats: stats}
+
+	var wg sync.WaitGroup
+
+	for range 10 {
+		wg.Go(func() {
+			if _, _, _, err := collector.Read(context.Background(), StatsFilter{}); err == nil {
+				t.Error("want the error of docker")
+			}
+		})
+	}
+
+	wg.Wait()
+
+	if n := stats.reads.Load(); n != 1 {
+		t.Errorf("docker was read %d times, want 1", n)
+	}
+}
+
+// A read that fails keeps the last good one, with its real age.
+func TestStatsCollector_AFailedReadKeepsTheLastOne(t *testing.T) {
+	pods := makeReplicaPods("x", "web", 1)
+	stats := &countingStats{fakeStatsClient: fakeStatsClient{byName: makeUniformStats(pods, 10)}}
+	collector := &StatsCollector{Pods: &fakePodsLister{pods: pods}, Stats: stats}
+
+	if _, err := collector.RefreshSnapshot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	_, before, _ := collector.SnapshotPods(StatsFilter{Orphans: true})
+	stats.err = errors.New("no daemon")
+
+	if _, err := collector.RefreshSnapshot(context.Background()); err == nil {
+		t.Error("want the error of docker")
+	}
+
+	rows, after, cached, err := collector.Read(context.Background(), StatsFilter{Orphans: true})
+
+	if err != nil || !cached || len(rows) != 1 || !after.Equal(before) {
+		t.Errorf("rows=%d cached=%v err=%v, read at %v and not at %v", len(rows), cached, err, after, before)
 	}
 }

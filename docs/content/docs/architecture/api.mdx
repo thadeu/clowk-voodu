@@ -177,7 +177,7 @@ Returns:
 GET /stats?kind=&scope=&name=&orphans=true|false
 ```
 
-Joins live docker stats with manifest limits. Same collector the autoscaler uses. Returns `503` if the stats collector isn't wired.
+Joins the last docker stats read (every 15s) with manifest limits. Same collector the autoscaler uses. The `X-Voodu-Snapshot-Age` header has the age of the read in seconds. Returns `503` if the stats collector isn't wired.
 
 Per-pod shape:
 
@@ -206,7 +206,9 @@ Per-pod shape:
 }
 ```
 
-No network IO fields are exposed today. The autoscaler only consumes `usage.cpu_percent` and `limits.cpu` for its hysteresis math.
+`cpu_percent` is the average since the read before. On the first read of a container it is not known: `cpu_percent` is `0` and `"cpu_pending": true` comes with it. In `/metrics/dump` the `cpu_percent` field of that row is absent.
+
+The autoscaler only consumes `usage.cpu_percent` and `limits.cpu` for its hysteresis math.
 
 ## Config bucket
 

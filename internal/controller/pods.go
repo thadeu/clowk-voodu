@@ -462,17 +462,10 @@ func collectStatsByName(stats *StatsCollector) map[string]PodStatsSnapshot {
 		return nil
 	}
 
-	rows, _, ok := stats.SnapshotPods(StatsFilter{Orphans: true})
-	if !ok {
-		// Snapshot not populated yet — fall back to live Collect so
-		// detail mode works during the warmup window before the
-		// sampler's first tick.
-		live, err := stats.Collect(context.Background(), StatsFilter{Orphans: true})
-		if err != nil || len(live) == 0 {
-			return nil
-		}
+	rows, _, _, err := stats.Read(context.Background(), StatsFilter{Orphans: true})
 
-		rows = live
+	if err != nil {
+		return nil
 	}
 
 	if len(rows) == 0 {

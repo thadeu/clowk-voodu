@@ -32,6 +32,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
@@ -72,8 +73,9 @@ func newStatsCmd() *cobra.Command {
 		Short: "Show live CPU/memory usage joined with configured limits",
 		Long: `stats prints a table of every running voodu-managed container's CPU
 and memory usage alongside the limits declared in its manifest's
-resources block. Single-shot (` + "`docker stats --no-stream`" + `
-semantics); pipe to ` + "`watch`" + ` if you want a refresh loop.
+resources block. The controller reads the containers every 15s, and CPU
+is the average since the read before; pipe to ` + "`watch`" + ` if you want
+a refresh loop. A pod that was read only once shows "—" as its CPU.
 
 One row per replica — comparing siblings side by side is the
 fastest way to spot a leaky pod or an unbalanced load.
@@ -255,7 +257,28 @@ func runStats(cmd *cobra.Command, f statsFlags) error {
 		return yaml.NewEncoder(os.Stdout).Encode(env.Data.Pods)
 	}
 
-	return renderStatsTable(os.Stdout, env.Data.Pods)
+	if err := renderStatsTable(os.Stdout, env.Data.Pods); err != nil {
+		return err
+	}
+
+	warnStaleStats(os.Stderr, resp.Header.Get("X-Voodu-Snapshot-Age"))
+
+	return nil
+}
+
+// warnStaleStats says when the numbers of the table are old: the
+// controller answers with its last good read, and without this line the
+// numbers of an hour ago look like the ones of now.
+func warnStaleStats(w io.Writer, age string) {
+	seconds, err := strconv.ParseFloat(age, 64)
+
+	if err != nil || seconds <= controller.StatsStaleAfter.Seconds() {
+		return
+	}
+
+	read := time.Duration(seconds * float64(time.Second)).Round(time.Second)
+
+	fmt.Fprintf(w, "\nThese numbers are %s old: the controller can not read the containers now. See its log: journalctl -u voodu-controller\n", read)
 }
 
 // renderStatsTable prints the operator-facing view: one row per
@@ -292,7 +315,7 @@ func renderStatsTable(w io.Writer, pods []controller.PodStats) error {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n",
 			kind,
 			formatStatsRef(p),
-			formatCPUCell(p.Usage.CPUPercent, p.Limits.CPU),
+			formatCPUUsage(p.Usage, p.Limits.CPU),
 			formatMemoryCell(p.Usage.MemoryUsageBytes, p.Limits.Memory),
 		)
 	}
@@ -320,6 +343,20 @@ func formatStatsRef(p controller.PodStats) string {
 	}
 
 	return ref
+}
+
+// formatCPUUsage renders "—" for a CPU that is not known yet, which is
+// not the same as an idle pod.
+func formatCPUUsage(u controller.UsageStats, limit string) string {
+	if !u.CPUPending {
+		return formatCPUCell(u.CPUPercent, limit)
+	}
+
+	if limit = strings.TrimSpace(limit); limit == "" {
+		return "—"
+	}
+
+	return "—/" + limit
 }
 
 // formatCPUCell renders the CPU column as "used/limit", matching

@@ -11,6 +11,8 @@ voodu stats [ref] [flags]
 
 Single-shot (no streaming). Pipe through `watch` for a refresh loop.
 
+The controller reads every container every 15s and the command shows its last read, so it costs the same for one operator or for twenty.
+
 One row per running replica — comparing siblings side by side is the fastest way to spot a leaky pod or an unbalanced load.
 
 `[ref]` can be:
@@ -53,7 +55,7 @@ deployment  clowk-vd/docs.8f4c  0.001/0.5  40.6Mi/100Mi
 |---|---|
 | `KIND` | `deployment` / `statefulset` / `job` / `cronjob`. `(orphan)` suffix means no matching manifest. |
 | `NAME` | `scope/name.replica` — the operator's mental model. |
-| `CPU` | used/limit, paired in the manifest's unit. Limit `0.5` → `0.45/0.5` (cores). Limit `500m` → `450m/500m` (millicores). No limit → `450m` (millicores fallback). |
+| `CPU` | used/limit, paired in the manifest's unit. Limit `0.5` → `0.45/0.5` (cores). Limit `500m` → `450m/500m` (millicores). No limit → `450m` (millicores fallback). The value is the average of the last ~15s. `—` means that the pod was read only once, so its CPU is not known yet. |
 | `MEMORY` | used/limit. Used comes from runtime bytes (rendered in `Mi`/`Gi`); limit echoes the manifest's verbatim per-pod string. `—` on either side = no data / no limit declared. |
 
 ## Flags
@@ -81,11 +83,12 @@ vd stats myorg/web -o json | jq 'sort_by(.usage.memory_usage_bytes) | reverse'
 vd stats --orphans -o json | jq '.[] | select(.orphan)'
 
 # Refresh loop (poor man's streaming)
-watch -n 2 vd stats myorg
+watch -n 15 vd stats myorg
 ```
 
 ## Notes
 
 - Stopped pods are omitted by design — no cgroup to sample. Use `vd get pods` to see them.
+- When the last good read is older than 45s, the table ends with its age on stderr. The controller can not read the containers then: look at `journalctl -u voodu-controller`.
 - Per-pod rows are deliberate: averaging hides the asymmetry that diagnoses memory leaks, unbalanced load, or a wedged replica. If you need aggregated numbers, fold them yourself from JSON.
-- The JSON wire shape carries the full record: `usage.cpu_percent`, `usage.memory_usage_bytes`, `usage.memory_percent`, `limits.memory_bytes`, `desired_replicas`, etc.
+- The JSON wire shape carries the full record: `usage.cpu_percent`, `usage.cpu_pending` (only when the CPU is not known yet), `usage.memory_usage_bytes`, `usage.memory_percent`, `limits.memory_bytes`, `desired_replicas`, etc.

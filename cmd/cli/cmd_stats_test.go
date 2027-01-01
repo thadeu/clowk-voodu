@@ -490,3 +490,42 @@ func TestFormatStatsRef(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatCPUUsage_APendingCPUIsNotZero(t *testing.T) {
+	cases := []struct {
+		usage controller.UsageStats
+		limit string
+		want  string
+	}{
+		{controller.UsageStats{CPUPending: true}, "0.5", "—/0.5"},
+		{controller.UsageStats{CPUPending: true}, "", "—"},
+		{controller.UsageStats{}, "0.5", "0/0.5"},
+		{controller.UsageStats{CPUPercent: 45}, "0.5", "0.45/0.5"},
+	}
+
+	for _, c := range cases {
+		if got := formatCPUUsage(c.usage, c.limit); got != c.want {
+			t.Errorf("%+v with limit %q = %q, want %q", c.usage, c.limit, got, c.want)
+		}
+	}
+}
+
+func TestWarnStaleStats(t *testing.T) {
+	for age, warns := range map[string]bool{"": false, "x": false, "14.9": false, "45.0": false, "46": true, "7380.4": true} {
+		var buf bytes.Buffer
+
+		warnStaleStats(&buf, age)
+
+		if (buf.Len() > 0) != warns {
+			t.Errorf("age %q printed %q", age, buf.String())
+		}
+	}
+
+	var buf bytes.Buffer
+
+	warnStaleStats(&buf, "7380.4")
+
+	if !strings.Contains(buf.String(), "2h3m0s old") {
+		t.Errorf("the age is not there: %q", buf.String())
+	}
+}

@@ -49,7 +49,7 @@ To avoid flapping, scale decisions use a deadband around the target:
 | `< cpu_target × 0.7` AND replicas `> min` AND last scale-down was > `cooldown_down` ago | Scale down by 1 |
 | Anything in between | Hold |
 
-CPU is sampled every ~15s from Docker stats and averaged across replicas.
+CPU is sampled every ~15s from Docker stats and averaged across replicas. The autoscaler holds while the last read is older than 45s, while a replica is missing from it, or while no replica has a CPU value yet.
 
 ## Validation
 

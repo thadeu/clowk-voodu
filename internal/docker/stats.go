@@ -1,27 +1,16 @@
 // stats.go uses the official Docker Go SDK (github.com/moby/moby/client)
-// to collect per-container runtime utilisation. Previously we shelled out
-// to `docker stats --no-stream --format json` per call, which carried two
-// kinds of overhead:
+// to collect per-container runtime utilisation.
 //
-//   1. fork + exec per invocation — process spawn, pipe wiring, text
-//      parsing on the way back.
-//   2. burst load on dockerd — all N containers sampled in one batch
-//      caused periodic CPU spikes (visible as cyclical 100% bumps on
-//      the host's CPU chart).
-//
-// The SDK eliminates (1) entirely (HTTP keep-alive to the docker socket,
-// typed JSON decode), and the per-container staggered loop here
-// transforms (2) from a single tall spike into a flat plateau spread
-// across the polling window.
+// Each container is read ONCE per call (`one-shot`). Asking docker for
+// the CPU% costs about 2s a container, because the daemon waits between
+// two samples: with 20 containers that is 40s, longer than the tick that
+// needs the answer. One read costs about 10ms. The CPU% comes from the
+// counters of the read before, which the client keeps, so it is the
+// average since then (about 15s, the tick of the sampler).
 //
 // We deliberately do NOT talk to /sys/fs/cgroup directly because the
 // path differs between cgroup v1 and v2 and across distros — the daemon
 // already handles that diversity, so we let it.
-//
-// Single-shot semantics (`Stream: false, IncludePreviousSample: true`):
-// daemon takes two samples 1s apart to compute CPU% delta, then returns.
-// Same fidelity as the old `--no-stream` CLI flag — just without the
-// fork+exec tax.
 
 package docker
 
@@ -29,12 +18,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 )
@@ -63,6 +51,11 @@ type ContainerStats struct {
 	// `docker stats` default semantics). 100% means one full core; on
 	// a 4-core host the theoretical max is 400%.
 	CPUPercent float64 `json:"cpu_percent"`
+
+	// CPUPending is true on the first read of a container: there is no
+	// read before it to compare with, so CPUPercent is not known yet. It
+	// is not the same as an idle container, which has a real 0.
+	CPUPending bool `json:"cpu_pending,omitempty"`
 
 	// MemUsageBytes is the resident set size docker reports for the
 	// container's cgroup. Excludes page cache; this is the "memory in
@@ -105,25 +98,44 @@ type StatsClient interface {
 	ContainerStats(names []string) ([]ContainerStats, error)
 }
 
-// DockerStatsClient is the production StatsClient. Stateless from the
-// caller's perspective; internally caches the docker SDK client across
-// calls (HTTP keep-alive at the socket).
-type DockerStatsClient struct{}
+// DockerStatsClient is the production StatsClient. Keep ONE for the
+// process: it remembers the counters of the last read of each container,
+// and a new one knows no CPU% until its second read. The zero value is
+// ready to use, and it is safe for concurrent callers.
+type DockerStatsClient struct {
+	mu   sync.Mutex
+	last map[string]cpuReading
 
-// StaggerPerSampleMin is the floor between two consecutive single-
-// container stat requests. Spreads CPU/IO load on the docker daemon
-// across the polling window instead of bursting all N requests at
-// once. 200ms × 10 pods = 2s of staggered work — well under the
-// sampler's 60s tick budget.
-//
-// Override via VOODU_STATS_STAGGER_MS for tuning without rebuild.
-var StaggerPerSampleMin = parseEnvDurationMs("VOODU_STATS_STAGGER_MS", 200*time.Millisecond)
+	// read and now are seams for the tests. Nil means the docker SDK and
+	// the clock.
+	read func(ctx context.Context, name string) (container.StatsResponse, error)
+	now  func() time.Time
+}
 
-// StatsTimeout caps the total time a single ContainerStats batch can
-// take. Each per-container call also costs ~1s (daemon's two-sample
-// pause to compute CPU% delta), so 30s comfortably covers ~25 pods
-// even with the stagger above.
-const StatsTimeout = 30 * time.Second
+// cpuReading is what the next read of a container compares with.
+type cpuReading struct {
+	stats   container.CPUStats
+	at      time.Time
+	percent float64
+	known   bool
+}
+
+const (
+	// StatsTimeout caps one batch. It has to stay under the tick of the
+	// sampler (15s), or a slow daemon makes the ticks pile up.
+	StatsTimeout = 10 * time.Second
+
+	// containerTimeout caps one container, so one that hangs loses only
+	// its own row.
+	containerTimeout = 2 * time.Second
+
+	// minCPUWindow is the shortest time that gives a CPU% worth showing.
+	// A read that comes sooner repeats the last value.
+	minCPUWindow = time.Second
+
+	// forgetAfter drops the counters of a container that went away.
+	forgetAfter = 5 * time.Minute
+)
 
 // dockerClient is the package-level singleton SDK client. Lazy-init on
 // first use; subsequent calls reuse the connection. Safe to share
@@ -149,31 +161,20 @@ func getDockerClient() (*client.Client, error) {
 	return dockerClient, dockerClientErr
 }
 
-// ContainerStats samples each named container in turn via the docker
-// SDK and returns the typed results. Containers are processed serially
-// with a short stagger between requests — daemon-side that means one
-// CPU/Mem read at a time instead of an N-wide burst, smoothing the
-// dockerd CPU profile.
+// ContainerStats reads each named container once and returns the typed
+// results, in the order of the names.
 //
-// Behaviours preserved from the previous CLI shim:
-//   - missing names are silently omitted (container vanished between
-//     list + stat; matches `docker stats foo` returning what it can)
-//   - stopped containers are absent from the output (no live cgroup
-//     to sample)
-//   - returns entries in input order (callers needing canonical order
-//     should sort themselves)
+//   - a container that is gone is left out: it vanished between the list
+//     and the read
+//   - one that fails or hangs is left out too, and the others still come
+//   - when none could be read the error comes back, so that the caller
+//     does not take "docker does not answer" for "nothing runs"
 //
-// Empty names slice returns empty slice — the SDK path requires
-// explicit container IDs (no "all running" shortcut here; if needed,
-// caller passes the names from ListContainers).
-func (DockerStatsClient) ContainerStats(names []string) ([]ContainerStats, error) {
+// Empty names slice returns empty slice (no "all running" shortcut here;
+// if needed, caller passes the names from ListContainers).
+func (c *DockerStatsClient) ContainerStats(names []string) ([]ContainerStats, error) {
 	if len(names) == 0 {
 		return nil, nil
-	}
-
-	cli, err := getDockerClient()
-	if err != nil {
-		return nil, fmt.Errorf("docker client init: %w", err)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), StatsTimeout)
@@ -181,59 +182,144 @@ func (DockerStatsClient) ContainerStats(names []string) ([]ContainerStats, error
 
 	out := make([]ContainerStats, 0, len(names))
 
-	for i, name := range names {
-		// Stagger between samples (skip before the first). Daemon
-		// gets to breathe between reads — concurrent calls were the
-		// source of the periodic CPU spikes.
-		if i > 0 && StaggerPerSampleMin > 0 {
-			select {
-			case <-time.After(StaggerPerSampleMin):
-			case <-ctx.Done():
-				return out, ctx.Err()
-			}
+	var failure error
+
+	for _, name := range names {
+		if ctx.Err() != nil {
+			failure = ctx.Err()
+			break
 		}
 
-		stats, err := sampleOne(ctx, cli, name)
-		if err != nil {
-			// Skip + continue — one missing/stopped container shouldn't
-			// fail the whole batch. The CLI version had the same
-			// behaviour (docker stats silently omits missing names).
+		raw, err := c.readOne(ctx, name)
+
+		if cerrdefs.IsNotFound(err) {
 			continue
 		}
 
+		if err != nil {
+			failure = err
+			continue
+		}
+
+		stats := convertStats(raw, name)
+		stats.CPUPercent, stats.CPUPending = c.cpuSince(raw, name)
+
 		out = append(out, stats)
+	}
+
+	c.forget()
+
+	if len(out) == 0 && failure != nil {
+		return nil, failure
 	}
 
 	return out, nil
 }
 
-// sampleOne fetches a single container's stats via the SDK + converts
-// to our ContainerStats shape. The daemon takes two samples 1s apart
-// (because IncludePreviousSample=true) to compute the CPU% delta; this
-// is the same cost the old `--no-stream` CLI flag carried.
-func sampleOne(ctx context.Context, cli *client.Client, name string) (ContainerStats, error) {
+func (c *DockerStatsClient) readOne(ctx context.Context, name string) (container.StatsResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, containerTimeout)
+	defer cancel()
+
+	if c.read != nil {
+		return c.read(ctx, name)
+	}
+
+	return readDocker(ctx, name)
+}
+
+// readDocker fetches the counters of one container via the SDK, without
+// the second sample that makes the daemon wait.
+func readDocker(ctx context.Context, name string) (container.StatsResponse, error) {
+	var raw container.StatsResponse
+
+	cli, err := getDockerClient()
+
+	if err != nil {
+		return raw, fmt.Errorf("docker client init: %w", err)
+	}
+
 	result, err := cli.ContainerStats(ctx, name, client.ContainerStatsOptions{
 		Stream:                false,
-		IncludePreviousSample: true, // required for CPU% delta calculation
+		IncludePreviousSample: false,
 	})
+
 	if err != nil {
-		return ContainerStats{}, fmt.Errorf("container stats %s: %w", name, err)
+		return raw, fmt.Errorf("container stats %s: %w", name, err)
 	}
 
 	defer result.Body.Close()
 
-	var raw container.StatsResponse
 	if err := json.NewDecoder(result.Body).Decode(&raw); err != nil {
-		return ContainerStats{}, fmt.Errorf("decode stats %s: %w", name, err)
+		return raw, fmt.Errorf("decode stats %s: %w", name, err)
 	}
 
-	return convertStats(raw, name), nil
+	return raw, nil
+}
+
+// cpuSince gives the CPU% since the read before, and true when it is not
+// known yet. The key is the container id: a statefulset gives the same
+// name to a new container, with counters that start again.
+func (c *DockerStatsClient) cpuSince(raw container.StatsResponse, name string) (float64, bool) {
+	key := raw.ID
+
+	if key == "" {
+		key = name
+	}
+
+	now := c.clock()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.last == nil {
+		c.last = make(map[string]cpuReading)
+	}
+
+	prev, seen := c.last[key]
+
+	if seen && now.Sub(prev.at) < minCPUWindow {
+		return prev.percent, !prev.known
+	}
+
+	next := cpuReading{stats: raw.CPUStats, at: now}
+
+	// A counter that went back is a restart of the same container.
+	restarted := raw.CPUStats.CPUUsage.TotalUsage < prev.stats.CPUUsage.TotalUsage
+
+	if seen && !restarted && raw.CPUStats.SystemUsage > prev.stats.SystemUsage {
+		next.percent = calcCPUPercent(raw.CPUStats, prev.stats)
+		next.known = true
+	}
+
+	c.last[key] = next
+
+	return next.percent, !next.known
+}
+
+func (c *DockerStatsClient) forget() {
+	now := c.clock()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	for key, reading := range c.last {
+		if now.Sub(reading.at) > forgetAfter {
+			delete(c.last, key)
+		}
+	}
+}
+
+func (c *DockerStatsClient) clock() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+
+	return time.Now()
 }
 
 // convertStats turns the SDK's StatsResponse into our internal
-// ContainerStats shape. CPU% derivation matches what `docker stats`
-// itself computes (see daemon/stats/collector.go in moby/moby for the
-// canonical formula).
+// ContainerStats shape, all but the CPU%, which needs the read before
+// (see cpuSince).
 func convertStats(raw container.StatsResponse, fallbackName string) ContainerStats {
 	name := raw.Name
 	if name == "" {
@@ -250,8 +336,6 @@ func convertStats(raw container.StatsResponse, fallbackName string) ContainerSta
 	if len(id) > 12 {
 		id = id[:12]
 	}
-
-	cpuPercent := calcCPUPercent(raw.CPUStats, raw.PreCPUStats)
 
 	memUsage := raw.MemoryStats.Usage
 	// Subtract page cache so the number matches `docker stats` (which
@@ -289,7 +373,6 @@ func convertStats(raw container.StatsResponse, fallbackName string) ContainerSta
 	return ContainerStats{
 		Name:            name,
 		ID:              id,
-		CPUPercent:      cpuPercent,
 		MemUsageBytes:   memUsage,
 		MemLimitBytes:   memLimit,
 		MemPercent:      memPercent,
@@ -338,21 +421,4 @@ func subSat(a, b uint64) uint64 {
 	}
 
 	return a - b
-}
-
-// parseEnvDurationMs reads an env var as integer milliseconds. Returns
-// fallback on empty/unparseable. Used for tuning the stagger without
-// a controller rebuild.
-func parseEnvDurationMs(key string, fallback time.Duration) time.Duration {
-	v := strings.TrimSpace(os.Getenv(key))
-	if v == "" {
-		return fallback
-	}
-
-	n, err := strconv.Atoi(v)
-	if err != nil || n < 0 {
-		return fallback
-	}
-
-	return time.Duration(n) * time.Millisecond
 }

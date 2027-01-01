@@ -39,6 +39,7 @@ type PodRuntime struct {
 	ReplicaID string
 
 	CPUPercent    float64
+	CPUPending    bool // the first read of a container has no CPU% yet
 	MemUsageBytes uint64
 	MemLimitBytes uint64
 
@@ -210,13 +211,16 @@ func (s *Sampler) samplePods(ctx context.Context, ts time.Time, tickN uint64) {
 			Scope:           p.Scope,
 			Name:            p.Name,
 			ReplicaID:       p.ReplicaID,
-			CPUPercent:      p.CPUPercent,
 			MemUsageBytes:   p.MemUsageBytes,
 			MemLimitBytes:   p.MemLimitBytes,
 			NetRxBytes:      p.NetRxBytes,
 			NetTxBytes:      p.NetTxBytes,
 			BlockReadBytes:  p.BlockReadBytes,
 			BlockWriteBytes: p.BlockWriteBytes,
+		}
+
+		if !p.CPUPending {
+			row.CPUPercent = &p.CPUPercent
 		}
 
 		s.attachDeltas(&row, p, tickN)
