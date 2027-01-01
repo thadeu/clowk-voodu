@@ -25,11 +25,17 @@ A rule has conditions, and one action when all of them match.
 
 | Condition | Compares |
 |---|---|
-| Client IP | One address or a range, such as `198.51.100.0/24` |
-| Country | Is, is not |
-| Path | Is, is not, starts with, contains |
+| Host | Text, or a wildcard such as `*.example.com` |
+| Client IP | Is, is not. One address or a range, such as `198.51.100.0/24` |
+| Country | Text. Pick from the list, or compare its name in English |
+| Path | Text |
 | Method | Is, is not |
-| Browser | A word in the User-Agent |
+| Browser | Text, on the whole User-Agent |
+
+A text takes **is**, **is not**, **starts with**, **ends with**, **contains**, **does not contain**, **matches regex** and **does not match regex**. Upper and lower case are the same.
+
+- `*.example.com` is `example.com` and every host under it, such as `api.example.com` and `api.sandbox.example.com`. It works in a Host condition and in the hosts of the rule.
+- A regex has the [RE2 syntax](https://github.com/google/re2/wiki/Syntax), and finds the pattern anywhere unless it has `^` or `$`.
 
 | Action | Result |
 |---|---|
@@ -38,7 +44,9 @@ A rule has conditions, and one action when all of them match.
 | Slow down | `429` to an IP that goes over the limit, such as 60 requests per minute. |
 | Record | Nothing changes for the visitor. The match shows in the console. |
 
-Your rules are checked from top to bottom, before the ready-made ones. The first one that allows or blocks decides. A rule can be for all hosts or only some, and can expire on a date.
+Your rules are checked from top to bottom, before the ready-made ones. The first one that allows or blocks decides. A rule can be for all servers and hosts or only some, and can expire on a date. With servers and hosts picked, both have to be right.
+
+Host conditions, wildcards and the newer text comparisons need the Caddy plugin that came with them. A server with an older one keeps its other rules, and the rule says that it does not run there. Update the plugin with `vd plugins:install thadeu/voodu-caddy`, and the rule goes by itself.
 
 ### Test before it blocks
 
